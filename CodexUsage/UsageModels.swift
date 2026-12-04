@@ -212,8 +212,8 @@ enum UsageFormatters {
         formatter.numberStyle = .decimal
         formatter.minimumFractionDigits = 0
         formatter.maximumFractionDigits = 0
-        formatter.roundingMode = .halfUp
-        return formatter.string(from: NSDecimalNumber(decimal: balance))
+        formatter.roundingMode = .ceiling
+        return formatter.string(from: NSDecimalNumber(decimal: max(.zero, balance)))
     }
 
     static func resetLabel(_ timestamp: Int64?, now: Date = Date()) -> String {

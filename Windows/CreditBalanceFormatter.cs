@@ -9,7 +9,7 @@ internal static class CreditBalanceFormatter
         if (!decimal.TryParse(raw, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
                 CultureInfo.InvariantCulture, out var balance)) return null;
 
-        return Math.Round(balance, 0, MidpointRounding.AwayFromZero)
+        return Math.Max(0m, Math.Ceiling(balance))
             .ToString("N0", culture ?? CultureInfo.CurrentCulture);
     }
 }
