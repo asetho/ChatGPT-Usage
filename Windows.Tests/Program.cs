@@ -55,11 +55,15 @@ foreach (var url in new[] { "http://github.com/file", "https://github.com:444/fi
 Console.WriteLine($"PASS: {checks} update checks");
 
 var culture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
-Check(CreditBalanceFormatter.Format("60473.9179850000", culture) == "60,474", "Fractional credit balance did not round to a whole number");
-Check(CreditBalanceFormatter.Format("60473.001", culture) == "60,473", "Small fractional credit balance rounded up");
+var checksBeforeCreditFormatting = checks;
+Check(CreditBalanceFormatter.Format("60473.9179850000", culture) == "60,474", "Fractional credit balance did not round up");
+Check(CreditBalanceFormatter.Format("60473.001", culture) == "60,474", "Fraction below half a credit did not round up");
+Check(CreditBalanceFormatter.Format("60473", culture) == "60,473", "Whole credit balance changed");
+Check(CreditBalanceFormatter.Format("0.001", culture) == "1", "Positive balance below one credit did not round up to one");
 Check(CreditBalanceFormatter.Format("0", culture) == "0", "Zero credit balance did not display");
+Check(CreditBalanceFormatter.Format("-1.25", culture) == "0", "Negative credit balance did not display as zero");
 Check(CreditBalanceFormatter.Format("invalid", culture) is null, "Invalid credit balance was displayed");
-Console.WriteLine("PASS: 4 credit formatting checks");
+Console.WriteLine($"PASS: {checks - checksBeforeCreditFormatting} credit formatting checks");
 
 Check(!CreditUseIndicator.MayUseCredits(true, true, false, "12"), "Warning appeared while included usage was allowed");
 Check(!CreditUseIndicator.MayUseCredits(null, true, false, "12"), "Warning inferred from missing permission data");

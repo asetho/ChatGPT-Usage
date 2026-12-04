@@ -363,11 +363,14 @@ final class UsageModelsTests: XCTestCase {
         XCTAssertEqual(UsageFormatters.tokenCount(10_200_000_000), "10.2B")
     }
 
-    func testCreditBalanceDisplaysWholeCredits() {
+    func testCreditBalanceRoundsUpAndClampsToZero() {
         let locale = Locale(identifier: "en_US")
         XCTAssertEqual(UsageFormatters.creditBalance("60473.9179850000", locale: locale), "60,474")
-        XCTAssertEqual(UsageFormatters.creditBalance("60473.001", locale: locale), "60,473")
+        XCTAssertEqual(UsageFormatters.creditBalance("60473.001", locale: locale), "60,474")
+        XCTAssertEqual(UsageFormatters.creditBalance("60473", locale: locale), "60,473")
+        XCTAssertEqual(UsageFormatters.creditBalance("0.001", locale: locale), "1")
         XCTAssertEqual(UsageFormatters.creditBalance("0", locale: locale), "0")
+        XCTAssertEqual(UsageFormatters.creditBalance("-1.25", locale: locale), "0")
         XCTAssertNil(UsageFormatters.creditBalance("invalid", locale: locale))
     }
 
