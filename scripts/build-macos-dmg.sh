@@ -63,6 +63,8 @@ xcodebuild \
   -configuration Release \
   -destination 'platform=macOS' \
   -derivedDataPath "$build_dir/derived-data" \
+  ARCHS='arm64 x86_64' \
+  ONLY_ACTIVE_ARCH=NO \
   MARKETING_VERSION="$version" \
   CURRENT_PROJECT_VERSION="$version" \
   CODE_SIGNING_ALLOWED=NO \
@@ -70,6 +72,13 @@ xcodebuild \
 
 app="$build_dir/derived-data/Build/Products/Release/ChatGPT Usage.app"
 [[ -d "$app" ]] || { print -u2 "Expected app bundle was not built: $app"; exit 1; }
+architectures="$(lipo -archs "$app/Contents/MacOS/ChatGPT Usage")"
+for required_arch in arm64 x86_64; do
+  [[ " $architectures " == *" $required_arch "* ]] || {
+    print -u2 "Expected an app with arm64 and x86_64 slices; found: $architectures."
+    exit 1
+  }
+done
 
 if (( notarize )); then
   ditto "$root/LICENSE" "$app/Contents/Resources/LICENSE"
