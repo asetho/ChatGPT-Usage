@@ -20,6 +20,9 @@
 		B1113C548A89413E7ADDA1E4 /* CodexUsageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 882860FCA0691759E7DBB565 /* CodexUsageService.swift */; };
 		B8106F07D8879B18DD469DFC /* UsageModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200E2B77592940E7E1D413AF /* UsageModels.swift */; };
 		DCF6CA4E22CFA10F25E14CDE /* UpdateInstallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AC98B537F4BBCC1FB199B28 /* UpdateInstallerTests.swift */; };
+		49355DA27494B556B8D3A055 /* LocalCodexActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 631CE6F4E8C4FBC28A48A9F0 /* LocalCodexActivity.swift */; };
+		51142BD57D2C2AA5E315B90A /* CodexCLIUpdateService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9D2F5331F1B848468DB3E92 /* CodexCLIUpdateService.swift */; };
+		D7D9BC60CE82BF102A62A9AF /* UsageDashboardViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 133BA7B4439F0833A0605B73 /* UsageDashboardViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -49,6 +52,9 @@
 		CD1725493B3AED87F7BF9453 /* UpdateCheckService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheckService.swift; sourceTree = "<group>"; };
 		F09F905C5720E63453AC7184 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F181B026A83E2786655CDEB7 /* install-update.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "install-update.sh"; sourceTree = "<group>"; };
+		133BA7B4439F0833A0605B73 /* UsageDashboardViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageDashboardViews.swift; sourceTree = "<group>"; };
+		631CE6F4E8C4FBC28A48A9F0 /* LocalCodexActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCodexActivity.swift; sourceTree = "<group>"; };
+		B9D2F5331F1B848468DB3E92 /* CodexCLIUpdateService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexCLIUpdateService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -62,6 +68,9 @@
 				0BDE6402EB79CD9981F92671 /* Info.plist */,
 				CD1725493B3AED87F7BF9453 /* UpdateCheckService.swift */,
 				1C00038B95015309DAFEFF1E /* UpdateInstaller.swift */,
+				B9D2F5331F1B848468DB3E92 /* CodexCLIUpdateService.swift */,
+				631CE6F4E8C4FBC28A48A9F0 /* LocalCodexActivity.swift */,
+				133BA7B4439F0833A0605B73 /* UsageDashboardViews.swift */,
 				B486355A73E39E4E96C76640 /* UsageMenuView.swift */,
 				200E2B77592940E7E1D413AF /* UsageModels.swift */,
 				2FB6E14A0C59BBA6E2187465 /* UsageStore.swift */,
@@ -214,6 +223,9 @@
 				B1113C548A89413E7ADDA1E4 /* CodexUsageService.swift in Sources */,
 				45BEA48195F8A36C72B81BA6 /* UpdateCheckService.swift in Sources */,
 				8AADDD856E8FE9941EBBCDA0 /* UpdateInstaller.swift in Sources */,
+				51142BD57D2C2AA5E315B90A /* CodexCLIUpdateService.swift in Sources */,
+				49355DA27494B556B8D3A055 /* LocalCodexActivity.swift in Sources */,
+				D7D9BC60CE82BF102A62A9AF /* UsageDashboardViews.swift in Sources */,
 				0C7057EB4BE43F137A0EFFE4 /* UsageMenuView.swift in Sources */,
 				B8106F07D8879B18DD469DFC /* UsageModels.swift in Sources */,
 				674DEBD684870B42F71599D1 /* UsageStore.swift in Sources */,

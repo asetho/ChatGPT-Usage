@@ -1,13 +1,19 @@
-using Microsoft.Win32;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
 
 namespace ChatGPTUsage.Windows;
 
 public partial class MainWindow : Window
 {
-    private const double ScreenMargin = 16;
-    private const string SettingsRegistryPath = @"Software\asetho\ChatGPT Usage";
-    private const string TokenUsageExpandedValue = "TokenUsageExpanded";
+    private const double ScreenMargin = 10;
+    private Forms.Screen? anchorScreen;
+    private readonly DispatcherTimer notificationActivationTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromSeconds(1)
+    };
+    private uint? notificationInputTime;
     private bool canClose;
     private bool heightFitQueued;
     private bool isFittingHeight;
@@ -16,27 +22,37 @@ public partial class MainWindow : Window
     public MainWindow(UsageViewModel usage)
     {
         InitializeComponent();
+        notificationActivationTimer.Tick += FinishNotificationActivation;
+        Closed += (_, _) => ClearNotificationActivation();
         DataContext = usage;
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(SettingsRegistryPath);
-            TokenUsageExpander.IsExpanded = key?.GetValue(TokenUsageExpandedValue) is 1;
-        }
-        catch
-        {
-            // Keep the default collapsed state if preferences cannot be read.
-        }
-
-        var availableHeight = Math.Max(1, SystemParameters.WorkArea.Height - (ScreenMargin * 2));
-        MaxHeight = availableHeight;
+        DpiChanged += (_, _) => QueueHeightFit();
     }
 
     public void ShowNearBottomRight()
     {
+        ClearNotificationActivation();
+        ShowUsage();
+    }
+
+    internal void ShowFromNotificationArea(bool showCliUpdate = false)
+    {
+        ClearNotificationActivation();
+        notificationInputTime = ReadLastInputTime();
+        ShowUsage();
+        if (showCliUpdate) CodexPanel.BringIntoView();
+        if (notificationInputTime.HasValue)
+            notificationActivationTimer.Start();
+    }
+
+    private void ShowUsage()
+    {
         var usage = (UsageViewModel)DataContext;
+        anchorScreen = Forms.Screen.FromPoint(Forms.Cursor.Position);
+        PopupPlacement.AlignBottomRight(this, anchorScreen, ScreenMargin);
         usage.UpdateFreshnessStatus();
         _ = usage.RefreshAsync();
         Show();
+        ContentScrollViewer.ScrollToTop();
         UpdateLayout();
         FitHeightToContent();
         PositionNearBottomRight();
@@ -47,8 +63,44 @@ public partial class MainWindow : Window
 
     private void Window_Deactivated(object sender, EventArgs e)
     {
-        if (!isShowingSettings) Hide();
+        // The notification area can briefly take focus back after opening the popup.
+        if (isShowingSettings || IsNotificationInputUnchanged()) return;
+        ClearNotificationActivation();
+        Hide();
     }
+
+    private void FinishNotificationActivation(object? sender, EventArgs e)
+    {
+        var shouldReactivate = IsVisible && !IsActive && !isShowingSettings && IsNotificationInputUnchanged();
+        ClearNotificationActivation();
+        if (shouldReactivate) Activate();
+    }
+
+    private bool IsNotificationInputUnchanged() =>
+        notificationInputTime is { } inputTime && ReadLastInputTime() == inputTime;
+
+    private void ClearNotificationActivation()
+    {
+        notificationActivationTimer.Stop();
+        notificationInputTime = null;
+    }
+
+    private static uint? ReadLastInputTime()
+    {
+        var input = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
+        return GetLastInputInfo(ref input) ? input.Time : null;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        internal uint Size;
+        internal uint Time;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetLastInputInfo(ref LastInputInfo input);
 
     private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -62,22 +114,7 @@ public partial class MainWindow : Window
 
     private void LayoutPart_SizeChanged(object sender, SizeChangedEventArgs e) => QueueHeightFit();
 
-    private void Disclosure_Changed(object sender, RoutedEventArgs e)
-    {
-        if (sender == TokenUsageExpander && IsLoaded)
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(SettingsRegistryPath);
-                key.SetValue(TokenUsageExpandedValue, TokenUsageExpander.IsExpanded ? 1 : 0, RegistryValueKind.DWord);
-            }
-            catch
-            {
-                // Disclosure controls still work if preferences cannot be saved.
-            }
-        }
-        QueueHeightFit();
-    }
+    private void Disclosure_Changed(object sender, RoutedEventArgs e) => QueueHeightFit();
 
     private void QueueHeightFit()
     {
@@ -104,13 +141,15 @@ public partial class MainWindow : Window
         isFittingHeight = true;
         try
         {
+            PopupPlacement.LimitSize(this, anchorScreen ?? Forms.Screen.PrimaryScreen!, ScreenMargin);
             UpdateLayout();
 
             var borderHeight = RootBorder.Padding.Top + RootBorder.Padding.Bottom
                 + RootBorder.BorderThickness.Top + RootBorder.BorderThickness.Bottom;
             var footerHeight = FooterPanel.DesiredSize.Height;
+            var headerHeight = HeaderPanel.DesiredSize.Height;
             var contentHeight = ContentStack.DesiredSize.Height;
-            var targetHeight = Math.Min(MaxHeight, Math.Ceiling(borderHeight + footerHeight + contentHeight));
+            var targetHeight = Math.Min(MaxHeight, Math.Ceiling(borderHeight + headerHeight + footerHeight + contentHeight));
 
             SizeToContent = System.Windows.SizeToContent.Manual;
             Height = Math.Max(1, targetHeight);
@@ -124,12 +163,7 @@ public partial class MainWindow : Window
 
     private void PositionNearBottomRight()
     {
-        var width = ActualWidth > 0 ? ActualWidth : Width;
-        var height = ActualHeight > 0 ? ActualHeight : Math.Max(1, DesiredSize.Height);
-        Left = SystemParameters.WorkArea.Right - width - ScreenMargin;
-        Top = Math.Max(
-            SystemParameters.WorkArea.Top + ScreenMargin,
-            SystemParameters.WorkArea.Bottom - height - ScreenMargin);
+        PopupPlacement.AlignBottomRight(this, anchorScreen ?? Forms.Screen.PrimaryScreen!, ScreenMargin);
     }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -157,6 +191,12 @@ public partial class MainWindow : Window
         if (await ((UsageViewModel)DataContext).PrepareAvailableUpdateAsync())
             ((App)System.Windows.Application.Current).ExitApplication();
     }
+
+    private async void InstallCodexUpdate_Click(object sender, RoutedEventArgs e) =>
+        await ((UsageViewModel)DataContext).InstallCodexUpdateAsync();
+
+    private void OpenCodexUpdate_Click(object sender, RoutedEventArgs e) =>
+        ExternalLinkLauncher.TryOpen(((UsageViewModel)DataContext).CodexUpdateUrl);
 
     private void OpenUpdate_Click(object sender, RoutedEventArgs e)
     {

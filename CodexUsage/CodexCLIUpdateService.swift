@@ -1,0 +1,118 @@
+import Darwin
+import Foundation
+
+struct CodexCLIRelease: Equatable {
+    let version: SemanticVersion
+
+    var url: URL { URL(string: "https://github.com/openai/codex/releases/tag/rust-v\(version)")! }
+}
+
+enum CodexCLIUpdateService {
+    static let instructions = URL(string: "https://developers.openai.com/codex/cli")!
+
+    private struct Release: Decodable {
+        let tag_name: String
+        let draft: Bool
+        let prerelease: Bool
+    }
+
+    static func latestRelease(session: URLSession = .shared) async throws -> CodexCLIRelease? {
+        let url = URL(string: "https://api.github.com/repos/openai/codex/releases/latest")!
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("ChatGPT-Usage", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw URLError(.badServerResponse)
+        }
+        return try release(from: data)
+    }
+
+    static func release(from data: Data) throws -> CodexCLIRelease? {
+        let release = try JSONDecoder().decode(Release.self, from: data)
+        guard !release.draft, !release.prerelease else { return nil }
+        guard release.tag_name.hasPrefix("rust-v"),
+              let version = SemanticVersion(String(release.tag_name.dropFirst(6))),
+              release.tag_name == "rust-v\(version)" else {
+            throw URLError(.cannotParseResponse)
+        }
+        return CodexCLIRelease(version: version)
+    }
+
+    static func installedVersion(at path: String) async throws -> SemanticVersion? {
+        version(from: try await run(path, arguments: ["--version"], captureOutput: true))
+    }
+
+    static func version(from output: String) -> SemanticVersion? {
+        let line = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix("codex-cli ") else { return nil }
+        return SemanticVersion(String(line.dropFirst("codex-cli ".count)))
+    }
+
+    static func isBundled(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        return [url, url.resolvingSymlinksInPath()].contains {
+            $0.pathComponents.dropLast().contains { $0.lowercased().hasSuffix(".app") }
+        }
+    }
+
+    static func supportsUpdate(at path: String) async -> Bool {
+        guard !isBundled(path),
+              let help = try? await run(path, arguments: ["update", "--help"], captureOutput: true) else { return false }
+        return help.contains("Usage: codex update")
+    }
+
+    static func install(at path: String) async throws {
+        guard !isBundled(path) else { throw URLError(.cannotOpenFile) }
+        _ = try await run(path, arguments: ["update"], captureOutput: false)
+    }
+
+    private static func run(_ path: String, arguments: [String], captureOutput: Bool) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result {
+                    try runCommand(path, arguments: arguments, captureOutput: captureOutput)
+                })
+            }
+        }
+    }
+
+    private static func runCommand(_ path: String, arguments: [String], captureOutput: Bool) throws -> String {
+        let executable = URL(fileURLWithPath: path)
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let output = Pipe()
+        process.standardOutput = captureOutput ? output : FileHandle.nullDevice
+        var environment = ProcessInfo.processInfo.environment
+        let pathEntries = (environment["PATH"] ?? "").split(separator: ":").filter { $0.hasPrefix("/") }
+        let tools = [executable.deletingLastPathComponent().path, "/opt/homebrew/bin", "/usr/local/bin",
+                     "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        environment["PATH"] = (tools + pathEntries.map(String.init)).joined(separator: ":")
+        process.environment = environment
+
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        try process.run()
+        if !captureOutput {
+            // Let Codex's installer finish its own transaction without interrupting it mid-write.
+            finished.wait()
+        } else if finished.wait(timeout: .now() + 8) == .timedOut {
+            if process.isRunning { process.terminate() }
+            throw URLError(.timedOut)
+        }
+        guard process.terminationStatus == 0 else { throw URLError(.cannotOpenFile) }
+        guard captureOutput else { return "" }
+
+        // A launcher can leave stdout open in a child. Read the completed command's
+        // bounded version/help output without waiting for the child's EOF.
+        let fd = output.fileHandleForReading.fileDescriptor
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) != -1 else { throw URLError(.cannotDecodeContentData) }
+        var bytes = [UInt8](repeating: 0, count: 8_192)
+        let count = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        guard count > 0 else { throw URLError(.cannotDecodeContentData) }
+        return String(decoding: bytes.prefix(count), as: UTF8.self)
+    }
+}

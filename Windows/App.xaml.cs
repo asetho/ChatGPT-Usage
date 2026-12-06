@@ -35,7 +35,7 @@ public partial class App : System.Windows.Application
         usageWidget.ShowNearClock();
 
         var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Show usage", null, (_, _) => Dispatcher.Invoke(mainWindow.ShowNearBottomRight));
+        menu.Items.Add("Show usage", null, (_, _) => Dispatcher.Invoke(() => mainWindow.ShowFromNotificationArea()));
         menu.Items.Add("Refresh", null, async (_, _) => await Dispatcher.InvokeAsync(usage.RefreshAsync));
         menu.Items.Add("Reset widget position", null, (_, _) => Dispatcher.Invoke(usageWidget.ResetPosition));
         menu.Items.Add(new Forms.ToolStripSeparator());
@@ -52,8 +52,17 @@ public partial class App : System.Windows.Application
         {
             if (args.Button == Forms.MouseButtons.Left)
             {
-                Dispatcher.Invoke(mainWindow.ShowNearBottomRight);
+                Dispatcher.Invoke(() => mainWindow.ShowFromNotificationArea());
             }
+        };
+        notifyIcon.BalloonTipClicked += (_, _) => Dispatcher.Invoke(() => mainWindow.ShowFromNotificationArea(showCliUpdate: true));
+        usage.CodexUpdateAvailable += version =>
+        {
+            if (AppSettings.LastNotifiedCodexVersion == version) return;
+            notifyIcon.ShowBalloonTip(5000, "Codex CLI update available",
+                $"Version {version} is available. Open ChatGPT Usage for update options.", Forms.ToolTipIcon.Info);
+            try { AppSettings.LastNotifiedCodexVersion = version; }
+            catch { /* The popup still offers the update. */ }
         };
 
         usage.PropertyChanged += (_, args) =>
@@ -79,11 +88,18 @@ public partial class App : System.Windows.Application
         {
             Interval = TimeSpan.FromHours(12)
         };
-        updateCheckTimer.Tick += (_, _) => _ = usage.CheckForUpdatesAsync();
+        updateCheckTimer.Tick += (_, _) => _ = CheckForUpdatesAsync(usage);
         updateCheckTimer.Start();
 
         _ = usage.RefreshAsync();
-        _ = usage.CheckForUpdatesAsync();
+        _ = CheckForUpdatesAsync(usage);
+    }
+
+    private async Task CheckForUpdatesAsync(UsageViewModel usage)
+    {
+        await usage.CheckCodexUpdatesAsync();
+        await usage.CheckForUpdatesAsync();
+        if (await usage.TryAutoUpdateAppAsync()) ExitApplication();
     }
 
     public void ExitApplication()

@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UserNotifications
 
 @main
 struct CodexUsageApp: App {
@@ -27,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UpdateInstaller.recordSuccessfulLaunch()
+        UNUserNotificationCenter.current().delegate = self
         ProcessInfo.processInfo.disableAutomaticTermination("ChatGPT Usage runs in the menu bar")
 #if DEBUG
         if ProcessInfo.processInfo.environment["CODEX_USAGE_PREVIEW"] == "1" {
@@ -227,9 +229,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #if DEBUG
     private func showPreviewWindow() {
         NSApp.setActivationPolicy(.regular)
-        let rootView = UsageMenuView(store: UsageStore.shared, maximumHeight: usageMenuHeightLimit(on: NSScreen.main))
+        let previewWidth: CGFloat = 400
+        let rootView = UsageMenuView(
+            store: UsageStore.shared,
+            maximumHeight: usageMenuHeightLimit(on: NSScreen.main),
+            width: previewWidth
+        )
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 280, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: previewWidth, height: 490),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -242,6 +249,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 #endif
+}
+
+extension AppDelegate: UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard response.notification.request.identifier == "codex-cli-update",
+              response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        await MainActor.run {
+            if let button = statusItem?.button, !popover.isShown { showPopover(from: button) }
+        }
+    }
 }
 
 extension AppDelegate: NSPopoverDelegate {

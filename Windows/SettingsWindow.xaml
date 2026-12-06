@@ -7,6 +7,9 @@
         Background="Transparent" AllowsTransparency="True" Loaded="Window_Loaded" SizeChanged="Window_SizeChanged">
     <Border Background="#14171D" BorderBrush="#414650" BorderThickness="1" CornerRadius="12" Padding="14">
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer.Resources>
+            <Style TargetType="ScrollBar" BasedOn="{StaticResource DashboardScrollBar}" />
+        </ScrollViewer.Resources>
         <StackPanel>
             <TextBlock Text="Settings" FontSize="16" FontWeight="SemiBold" Foreground="#F0F1F4" Margin="0,0,0,10" />
             <CheckBox x:Name="LaunchAtLoginCheckBox" Content="Launch at login" Foreground="#E6E8EE"
@@ -14,8 +17,33 @@
             <TextBlock x:Name="LoginError" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Foreground="#E9B267" Margin="0,6,0,0" />
             <Button x:Name="StartupSettingsButton" Content="Open Startup Settings" Visibility="Collapsed"
                     Click="StartupSettings_Click" HorizontalAlignment="Left" Margin="0,6,0,0" Padding="6,4" Foreground="#E6E8EE" Background="#252A33" />
+            <StackPanel Orientation="Horizontal" Margin="0,9,0,0">
+                <TextBlock Text="Time format" Foreground="#E6E8EE" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <ComboBox x:Name="TimeFormatChooser" Width="97" AutomationProperties.Name="Time format" SelectionChanged="TimeFormat_Changed">
+                    <ComboBoxItem Content="12-hour" />
+                    <ComboBoxItem Content="24-hour" />
+                </ComboBox>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                <TextBlock Text="Weekly percentage" Foreground="#E6E8EE" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <ComboBox x:Name="WeeklyPercentageChooser" Width="97" AutomationProperties.Name="Weekly percentage"
+                          SelectionChanged="WeeklyPercentage_Changed">
+                    <ComboBoxItem Content="Left" />
+                    <ComboBoxItem Content="Used" />
+                </ComboBox>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                <TextBlock Text="Accent color" Foreground="#E6E8EE" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <Button Click="ChooseAccent_Click" AutomationProperties.Name="Choose accent color"
+                        ToolTip="Choose accent color" Padding="4,3" Background="#252A33">
+                    <Border Width="24" Height="12" CornerRadius="2" Background="{Binding AccentBrush}" />
+                </Button>
+                <Button Content="Reset" Click="ResetAccent_Click" AutomationProperties.Name="Reset accent color"
+                        Padding="6,3" Margin="6,0,0,0" Background="#252A33" Foreground="#F0F1F4" />
+            </StackPanel>
+            <TextBlock x:Name="PreferenceError" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Foreground="#E9B267" Margin="0,6,0,0" />
             <Separator Background="#414650" Margin="0,10" />
-            <TextBlock Text="Codex" FontSize="13" FontWeight="SemiBold" Foreground="#F0F1F4" />
+            <TextBlock Text="Codex CLI" FontSize="13" FontWeight="SemiBold" Foreground="#F0F1F4" />
             <TextBlock x:Name="CodexDetectionText" FontSize="12" Foreground="#B4B8C0" Margin="0,4,0,0" />
             <TextBlock x:Name="CodexPathText" FontSize="12" Foreground="#B4B8C0" TextWrapping="Wrap" MaxHeight="48" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
             <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
@@ -23,6 +51,19 @@
                 <Button x:Name="AutomaticCodexButton" Content="Use Automatic" Click="AutomaticCodex_Click" Padding="7,4" Margin="6,0,0,0" Background="#252A33" Foreground="#F0F1F4" />
             </StackPanel>
             <TextBlock x:Name="CodexError" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Foreground="#E9B267" Margin="0,6,0,0" />
+            <TextBlock Text="{Binding CodexVersions}" FontSize="12" Foreground="#B4B8C0" Margin="0,8,0,0" />
+            <CheckBox x:Name="AutoUpdateCodexCheckBox" Content="Automatically update Codex CLI" Foreground="#E6E8EE" Margin="0,6,0,0"
+                      Click="AutoUpdateCodex_Click" ToolTip="Updates the selected standalone Codex CLI. Bundled copies update with their desktop app." />
+            <WrapPanel Margin="0,6,0,0">
+                <Button Content="Check for CLI Updates" Click="CheckCodexUpdate_Click" IsEnabled="{Binding CanCheckCodexUpdate}"
+                        Padding="7,4" Margin="0,0,5,4" Background="#252A33" Foreground="#F0F1F4" />
+                <Button Content="Update CLI" Click="InstallCodexUpdate_Click" IsEnabled="{Binding CanInstallCodexUpdate}"
+                        Visibility="{Binding InstallCodexVisibility}" Padding="7,4" Margin="0,0,5,4" Background="#252A33" Foreground="#F0F1F4" />
+                <Button Content="{Binding CodexUpdateLinkLabel}" Click="OpenCodexUpdate_Click" Visibility="{Binding CodexUpdateVisibility}"
+                        Padding="7,4" Margin="0,0,5,4" Background="Transparent" BorderThickness="0" Foreground="#60A5FA" />
+            </WrapPanel>
+            <TextBlock Text="{Binding CodexUpdateStatus}" Visibility="{Binding CodexUpdateStatusVisibility}"
+                       TextWrapping="Wrap" FontSize="12" Foreground="#B4B8C0" />
             <Separator Background="#414650" Margin="0,10" />
             <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -38,6 +79,8 @@
                     <local:SymbolIcon Kind="GitHub" Width="20" Height="20" Foreground="#F0F1F4" />
                 </Button>
             </Grid>
+            <CheckBox x:Name="AutoUpdateAppCheckBox" Content="Automatically update ChatGPT Usage" Foreground="#E6E8EE" Margin="0,8,0,0"
+                      Click="AutoUpdateApp_Click" />
             <TextBlock Text="{Binding UpdateCheckStatus}" Visibility="{Binding UpdateCheckStatusVisibility}"
                        FontSize="12" Foreground="#B4B8C0" TextWrapping="Wrap" Margin="0,10,0,0" />
             <StackPanel Orientation="Horizontal" Visibility="{Binding UpdateAvailableVisibility}" Margin="0,8,0,0">
