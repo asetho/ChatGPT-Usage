@@ -82,7 +82,7 @@ public sealed partial class UsageViewModel
     public string LifetimeTokens => DashboardUsage.TokenCount(lastSnapshot?.AccountUsage?.Summary.LifetimeTokens);
     public string Streak => lastSnapshot?.AccountUsage?.Summary.CurrentStreakDays is long days ? $"{days} days" : "";
     public Visibility StreakVisibility => VisibleWhen(Streak.Length > 0);
-    public string InstalledCodexVersion => installedCodexVersion?.ToString() ?? "—";
+    public string InstalledCodexVersion => installedCodexVersion ?? "—";
     public string LatestCodexVersion => latestCodexRelease?.Version.ToString() ?? "—";
 
     public Brush AccentBrush

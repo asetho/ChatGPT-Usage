@@ -53,8 +53,9 @@
             <TextBlock x:Name="CodexError" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Foreground="#E9B267" Margin="0,6,0,0" />
             <TextBlock Text="{Binding CodexVersions}" FontSize="12" Foreground="#B4B8C0" Margin="0,8,0,0" />
             <CheckBox x:Name="AutoUpdateCodexCheckBox" Content="Automatically update Codex CLI" Foreground="#E6E8EE" Margin="0,6,0,0"
-                      Click="AutoUpdateCodex_Click" ToolTip="Updates the selected standalone Codex CLI. Bundled copies update with their desktop app." />
-            <WrapPanel Margin="0,6,0,0">
+                      Click="AutoUpdateCodex_Click" ToolTip="Updates the selected standalone Codex CLI."
+                      Visibility="{Binding StandaloneCodexOptionsVisibility}" />
+            <WrapPanel Margin="0,6,0,0" Visibility="{Binding StandaloneCodexOptionsVisibility}">
                 <Button Content="Check for CLI Updates" Click="CheckCodexUpdate_Click" IsEnabled="{Binding CanCheckCodexUpdate}"
                         Padding="7,4" Margin="0,0,5,4" Background="#252A33" Foreground="#F0F1F4" />
                 <Button Content="Update CLI" Click="InstallCodexUpdate_Click" IsEnabled="{Binding CanInstallCodexUpdate}"

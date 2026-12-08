@@ -202,7 +202,7 @@ struct UsageMenuView: View {
             }
 
             let resetCount = snapshot.rateLimitResetCredits?.availableCount ?? 0
-            let creditBalance = availableCreditBalance(snapshot.codexRateLimits.credits)
+            let creditBalance = snapshot.codexRateLimits.credits?.formattedBalance
             if resetCount > 0 || creditBalance != nil {
                 let followsWeeklyCard = snapshot.codexRateLimits.weeklyWindow != nil
                     && !store.creditsMayBeUsed && snapshot.codexRateLimits.rateLimitReachedType == nil
@@ -405,13 +405,6 @@ struct UsageMenuView: View {
         Text(title)
             .font(.system(size: style.balanceCaption))
             .foregroundColor(.secondary)
-    }
-
-    private func availableCreditBalance(_ credits: CreditsSnapshot?) -> String? {
-        guard let credits else { return nil }
-        if credits.unlimited { return "Unlimited" }
-        guard credits.hasCredits, let balance = credits.balance else { return nil }
-        return UsageFormatters.creditBalance(balance)
     }
 
     private func resetExpirationTitle(_ snapshot: CodexUsageSnapshot) -> String? {

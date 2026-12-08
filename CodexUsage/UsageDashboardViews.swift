@@ -84,7 +84,7 @@ struct WeeklyUsageCard: View {
 
     private var reset: Date? { window.resetsAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
     private var pace: WeeklyUsagePace? { isStale ? nil : WeeklyUsagePace(window: window, fetchedAt: fetchedAt) }
-    private var percentage: Int { showsUsed ? 100 - window.remainingPercent : window.remainingPercent }
+    private var percentage: Int { window.displayedPercent(showsUsed: showsUsed) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

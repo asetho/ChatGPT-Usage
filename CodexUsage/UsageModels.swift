@@ -90,12 +90,22 @@ struct RateLimitWindow: Decodable, Equatable {
     var remainingPercent: Int {
         min(100, max(0, 100 - usedPercent))
     }
+
+    func displayedPercent(showsUsed: Bool) -> Int {
+        showsUsed ? 100 - remainingPercent : remainingPercent
+    }
 }
 
 struct CreditsSnapshot: Decodable, Equatable {
     let hasCredits: Bool
     let unlimited: Bool
     let balance: String?
+
+    var formattedBalance: String? {
+        if unlimited { return "Unlimited" }
+        guard hasCredits, let balance else { return nil }
+        return UsageFormatters.creditBalance(balance)
+    }
 }
 
 struct SpendControlLimitSnapshot: Decodable, Equatable {

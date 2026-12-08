@@ -36,12 +36,13 @@ public sealed partial class UsageViewModel : INotifyPropertyChanged
     private CodexCliRelease? latestCodexRelease;
     private CodexCliRelease? availableCodexUpdate;
     private CodexCliRelease? attemptedCodexUpdate;
-    private Version? installedCodexVersion;
+    private string? installedCodexVersion;
     private string? codexUpdatePath;
     private string codexUpdateStatus = "";
     private bool isCheckingCodexUpdate;
     private bool isInstallingCodexUpdate;
     private bool codexSupportsUpdate;
+    private bool isCodexBundled;
 
     public event PropertyChangedEventHandler? PropertyChanged;
     internal event Action<string>? CodexUpdateAvailable;
@@ -127,7 +128,10 @@ public sealed partial class UsageViewModel : INotifyPropertyChanged
     public string WidgetToolTip => $"{TrayText}." +
         (CreditWarningVisibility == Visibility.Visible ? " Included usage unavailable; eligible requests may use credits." : "") +
         $" {RefreshStatus}. Click to open usage. Drag to move.";
-    public string CodexVersions => $"Installed: {installedCodexVersion?.ToString() ?? "—"}   Latest: {latestCodexRelease?.Version.ToString() ?? "—"}";
+    public string CodexVersions => isCodexBundled
+        ? $"Installed: {InstalledCodexVersion}"
+        : $"Installed: {InstalledCodexVersion}   Latest: {LatestCodexVersion}";
+    public Visibility StandaloneCodexOptionsVisibility => isCodexBundled ? Visibility.Collapsed : Visibility.Visible;
     public string CodexUpdateStatus => codexUpdateStatus;
     public Visibility CodexUpdateStatusVisibility => string.IsNullOrEmpty(CodexUpdateStatus) ? Visibility.Collapsed : Visibility.Visible;
     public string CodexUpdateTitle => availableCodexUpdate is { } update ? $"Codex CLI {update.Version} is available" : "";
@@ -210,7 +214,7 @@ public sealed partial class UsageViewModel : INotifyPropertyChanged
     {
         foreach (var name in new[] { nameof(CodexVersions), nameof(InstalledCodexVersion), nameof(LatestCodexVersion), nameof(CodexUpdateStatus), nameof(CodexUpdateStatusVisibility), nameof(CodexUpdateTitle),
             nameof(CodexUpdateUrl), nameof(CodexUpdateVisibility), nameof(InstallCodexVisibility), nameof(CanCheckCodexUpdate),
-            nameof(CanInstallCodexUpdate), nameof(CodexUpdateLinkLabel), nameof(CanInstallUpdate) })
+            nameof(CanInstallCodexUpdate), nameof(CodexUpdateLinkLabel), nameof(CanInstallUpdate), nameof(StandaloneCodexOptionsVisibility) })
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
@@ -228,19 +232,30 @@ public sealed partial class UsageViewModel : INotifyPropertyChanged
                 availableCodexUpdate = null;
                 attemptedCodexUpdate = null;
                 installedCodexVersion = null;
+                latestCodexRelease = null;
                 codexSupportsUpdate = false;
                 codexUpdatePath = path;
                 if (!isManual) codexUpdateStatus = "";
             }
+            isCodexBundled = path is not null && CodexCliUpdateService.IsBundled(path);
             if (path is null)
             {
                 if (isManual) codexUpdateStatus = "Codex CLI was not found.";
                 return;
             }
-            var version = await CodexCliUpdateService.InstalledVersionAsync(path);
+            if (isCodexBundled)
+            {
+                availableCodexUpdate = null;
+                latestCodexRelease = null;
+                codexSupportsUpdate = false;
+                codexUpdateStatus = "The desktop app manages this copy of Codex.";
+                NotifyCodexUpdateState();
+            }
+            var versionText = await CodexCliUpdateService.InstalledVersionTextAsync(path);
             if (!string.Equals(path, CodexExecutable(), StringComparison.OrdinalIgnoreCase)) return;
-            installedCodexVersion = version;
-            if (version is null)
+            installedCodexVersion = versionText;
+            if (isCodexBundled) return;
+            if (!Version.TryParse(versionText, out var version))
             {
                 availableCodexUpdate = null;
                 codexSupportsUpdate = false;
@@ -250,13 +265,11 @@ public sealed partial class UsageViewModel : INotifyPropertyChanged
             var latest = await CodexCliUpdateService.LatestReleaseAsync();
             if (!string.Equals(path, CodexExecutable(), StringComparison.OrdinalIgnoreCase)) return;
             latestCodexRelease = latest;
-            var bundled = CodexCliUpdateService.IsBundled(path);
-            if (bundled || latest is null || latest.Version <= version)
+            if (latest is null || latest.Version <= version)
             {
                 availableCodexUpdate = null;
                 codexSupportsUpdate = false;
-                if (bundled) codexUpdateStatus = "The desktop app manages this copy of Codex.";
-                else if (isManual) codexUpdateStatus = "Codex CLI is up to date.";
+                if (isManual) codexUpdateStatus = "Codex CLI is up to date.";
                 return;
             }
             var supported = await CodexCliUpdateService.SupportsUpdateAsync(path);
@@ -270,7 +283,7 @@ public sealed partial class UsageViewModel : INotifyPropertyChanged
         }
         catch
         {
-            if (isManual) codexUpdateStatus = "Unable to check for Codex CLI updates right now.";
+            if (isManual && !isCodexBundled) codexUpdateStatus = "Unable to check for Codex CLI updates right now.";
         }
         finally
         {
@@ -300,7 +313,7 @@ public sealed partial class UsageViewModel : INotifyPropertyChanged
             }
             if (await CodexCliUpdateService.InstalledVersionAsync(path) is not { } installed || installed < update.Version)
                 throw new InvalidOperationException("The installation did not report the new version.");
-            installedCodexVersion = installed;
+            installedCodexVersion = installed.ToString();
             availableCodexUpdate = null;
             codexUpdateStatus = $"Codex CLI {installed} is installed.";
         }
