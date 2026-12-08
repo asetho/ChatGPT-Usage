@@ -8,6 +8,7 @@ namespace ChatGPTUsage.Windows;
 public partial class MainWindow : Window
 {
     private const double ScreenMargin = 10;
+    private readonly double popupWidth;
     private Forms.Screen? anchorScreen;
     private readonly DispatcherTimer notificationActivationTimer = new(DispatcherPriority.Background)
     {
@@ -15,17 +16,18 @@ public partial class MainWindow : Window
     };
     private uint? notificationInputTime;
     private bool canClose;
-    private bool heightFitQueued;
-    private bool isFittingHeight;
+    private bool popupFitQueued;
+    private bool isFittingPopup;
     private bool isShowingSettings;
 
     public MainWindow(UsageViewModel usage)
     {
         InitializeComponent();
+        popupWidth = Width;
         notificationActivationTimer.Tick += FinishNotificationActivation;
         Closed += (_, _) => ClearNotificationActivation();
         DataContext = usage;
-        DpiChanged += (_, _) => QueueHeightFit();
+        DpiChanged += (_, _) => QueuePopupFit();
     }
 
     public void ShowNearBottomRight()
@@ -54,7 +56,7 @@ public partial class MainWindow : Window
         Show();
         ContentScrollViewer.ScrollToTop();
         UpdateLayout();
-        FitHeightToContent();
+        FitPopupToContent();
         PositionNearBottomRight();
         Activate();
     }
@@ -110,38 +112,40 @@ public partial class MainWindow : Window
         }
     }
 
-    private void Window_Loaded(object sender, RoutedEventArgs e) => QueueHeightFit();
+    private void Window_Loaded(object sender, RoutedEventArgs e) => QueuePopupFit();
 
-    private void LayoutPart_SizeChanged(object sender, SizeChangedEventArgs e) => QueueHeightFit();
+    private void LayoutPart_SizeChanged(object sender, SizeChangedEventArgs e) => QueuePopupFit();
 
-    private void Disclosure_Changed(object sender, RoutedEventArgs e) => QueueHeightFit();
+    private void Disclosure_Changed(object sender, RoutedEventArgs e) => QueuePopupFit();
 
-    private void QueueHeightFit()
+    private void QueuePopupFit()
     {
-        if (!IsLoaded || heightFitQueued || isFittingHeight)
+        if (!IsLoaded || popupFitQueued || isFittingPopup)
         {
             return;
         }
 
-        heightFitQueued = true;
+        popupFitQueued = true;
         _ = Dispatcher.BeginInvoke(new Action(() =>
         {
-            heightFitQueued = false;
-            FitHeightToContent();
+            popupFitQueued = false;
+            FitPopupToContent();
         }));
     }
 
-    private void FitHeightToContent()
+    private void FitPopupToContent()
     {
-        if (!IsLoaded || isFittingHeight)
+        if (!IsLoaded || isFittingPopup)
         {
             return;
         }
 
-        isFittingHeight = true;
+        isFittingPopup = true;
         try
         {
             PopupPlacement.LimitSize(this, anchorScreen ?? Forms.Screen.PrimaryScreen!, ScreenMargin);
+            // WPF can derive Width from the old pixel bounds when a hidden window changes DPI.
+            Width = popupWidth;
             UpdateLayout();
 
             var borderHeight = RootBorder.Padding.Top + RootBorder.Padding.Bottom
@@ -157,7 +161,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            isFittingHeight = false;
+            isFittingPopup = false;
         }
     }
 

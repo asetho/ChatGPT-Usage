@@ -5,7 +5,7 @@ struct UsageMenuView: View {
     @Environment(\.dashboardStyle) private var style
     @ObservedObject var store: UsageStore
     var maximumHeight: CGFloat? = nil
-    var width: CGFloat = 336
+    var width: CGFloat = 400
     @ObservedObject private var settings = AppSettings.shared
     @State private var isShowingSettings = false
     @State private var isAdditionalLimitsExpanded = false
