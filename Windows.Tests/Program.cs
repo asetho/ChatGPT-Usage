@@ -54,13 +54,18 @@ foreach (var url in new[] { "http://github.com/file", "https://github.com:444/fi
     Check(!UpdateInstaller.IsAllowedDownloadUri(new Uri(url)), "Accepted unsafe redirect");
 Console.WriteLine($"PASS: {checks} update checks");
 
+var checksBeforeCodexCli = checks;
 Check(CodexCliUpdateService.ParseVersion("codex-cli 0.174.0\r\n") == new Version(0, 174, 0), "Stable installed Codex version not recognized");
 Check(CodexCliUpdateService.ParseVersion("codex-cli 0.175.0-alpha.1") is null, "Prerelease install treated as stable");
+Check(CodexCliUpdateService.ParseVersionText("codex-cli 0.174.0-alpha.17\r\n") == "0.174.0-alpha.17",
+    "Bundled prerelease version was not recognized for display");
+Check(CodexCliUpdateService.ParseVersionText("codex-cli 0.174.0\r\nunexpected output") is null,
+    "Extra output was accepted as a version label");
 Check(CodexCliUpdateService.ParseRelease("""{"tag_name":"rust-v0.174.0","draft":false,"prerelease":false}""")?.Version
     == new Version(0, 174, 0), "Stable Codex release not recognized");
 Check(CodexCliUpdateService.ParseRelease("""{"tag_name":"rust-v0.175.0-alpha.1","draft":false,"prerelease":true}""") is null,
     "Codex prerelease was offered");
-Console.WriteLine("PASS: 4 Codex CLI release checks");
+Console.WriteLine($"PASS: {checks - checksBeforeCodexCli} Codex CLI release checks");
 
 var culture = System.Globalization.CultureInfo.GetCultureInfo("en-US");
 var checksBeforeCreditFormatting = checks;

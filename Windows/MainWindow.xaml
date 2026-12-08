@@ -310,7 +310,8 @@
                         <StackPanel Margin="15,10">
                             <TextBlock Style="{StaticResource Heading}" Margin="0,0,0,5"><Run Text="[" Foreground="{StaticResource MutedText}" /><Run Text="codex cli" /><Run Text="]" Foreground="{StaticResource MutedText}" /></TextBlock>
                             <local:DashboardMetric Caption="installed" Value="{Binding InstalledCodexVersion}" />
-                            <local:DashboardMetric Caption="latest" Value="{Binding LatestCodexVersion}" Margin="0,5,0,0" />
+                            <local:DashboardMetric Caption="latest" Value="{Binding LatestCodexVersion}" Margin="0,5,0,0"
+                                                   Visibility="{Binding StandaloneCodexOptionsVisibility}" />
                             <WrapPanel Margin="0,5,0,0" Visibility="{Binding CodexUpdateVisibility}">
                                 <Button Content="Update CLI" Click="InstallCodexUpdate_Click" IsEnabled="{Binding CanInstallCodexUpdate}"
                                         Visibility="{Binding InstallCodexVisibility}" Style="{StaticResource DashboardLink}"

@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
+    private let menuBarTooltip = MenuBarTooltip()
     private var statusObservers = Set<AnyCancellable>()
 
 #if DEBUG
@@ -53,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         UsageStore.shared.stop()
+        menuBarTooltip.stopTracking()
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
         }
@@ -93,7 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusItem = item
         updateStatusItem()
-        UsageStore.shared.$snapshot.combineLatest(UsageStore.shared.$errorMessage)
+        UsageStore.shared.$snapshot.combineLatest(UsageStore.shared.$errorMessage, AppSettings.shared.$showsWeeklyUsageUsed)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 self?.updateStatusItem()
@@ -105,17 +107,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateStatusItem() {
-        let percentage = UsageStore.shared.menuBarPercentage
-        let creditsMayBeUsed = UsageStore.shared.creditsMayBeUsed
         guard let button = statusItem?.button else { return }
+        let store = UsageStore.shared
+        let showsUsed = AppSettings.shared.showsWeeklyUsageUsed
 
         // Let AppKit style the title and template icon together on inactive menu bars.
-        button.title = creditsMayBeUsed ? "" : percentage
-        if creditsMayBeUsed {
-            let coin = NSTextAttachment()
-            coin.image = Self.creditWarningImage
-            coin.bounds = NSRect(x: 0, y: -3, width: 14, height: 14)
-            button.attributedTitle = NSAttributedString(attachment: coin)
+        button.title = store.creditsMayBeUsed ? "" : store.menuBarPercentage(showsUsed: showsUsed)
+        if store.creditsMayBeUsed {
+            button.attributedTitle = Self.creditWarningTitle
         }
         if let cell = button.cell {
             let bounds = NSRect(origin: .zero, size: NSSize(width: cell.cellSize.width, height: button.bounds.height))
@@ -126,9 +125,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Fit the drawn content without the status item's extra side margins.
             statusItem?.length = ceil(contentBounds.width)
         }
-        button.toolTip = UsageStore.shared.statusDescription
-        button.setAccessibilityLabel(UsageStore.shared.statusDescription)
+        let description = store.statusDescription(showsUsed: showsUsed)
+        let tooltip = store.menuBarTooltip(showsUsed: showsUsed)
+        button.toolTip = tooltip == nil ? description : nil
+        button.setAccessibilityLabel(description)
+        menuBarTooltip.track(button, content: popover.isShown ? nil : tooltip)
     }
+
+    private static let creditWarningTitle: NSAttributedString = {
+        let coinSize: CGFloat = 14
+        let leadingGap: CGFloat = 2
+        let size = NSSize(width: coinSize + leadingGap, height: coinSize)
+        let coin = NSTextAttachment()
+        coin.image = NSImage(size: size, flipped: false) { _ in
+            creditWarningImage.draw(in: NSRect(x: leadingGap, y: 0, width: coinSize, height: coinSize))
+            return true
+        }
+        // Align the center of the smaller coin with the center of the knot.
+        coin.bounds = NSRect(origin: NSPoint(x: 0, y: -2.5), size: size)
+        return NSAttributedString(attachment: coin)
+    }()
 
     private static let creditWarningImage = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
         NSColor.labelColor.setStroke()
@@ -176,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showPopover(from button: NSStatusBarButton) {
+        menuBarTooltip.stopTracking()
         if let controller = popover.contentViewController as? NSHostingController<UsageMenuView> {
             let pointer = NSEvent.mouseLocation
             let screen = button.window?.screen
@@ -278,6 +295,7 @@ extension AppDelegate: NSPopoverDelegate {
             statusItem?.expandedInterfaceSession?.cancel()
         }
         #endif
+        updateStatusItem()
     }
 }
 
@@ -298,3 +316,133 @@ extension AppDelegate: NSStatusItemExpandedInterfaceDelegate {
     }
 }
 #endif
+
+@MainActor
+private final class MenuBarTooltip {
+    private weak var button: NSStatusBarButton?
+    private var content: MenuBarTooltipContent?
+    private var hoverTimer: Timer?
+    private var hoverStartedAt: ContinuousClock.Instant?
+    private var displayedContent: MenuBarTooltipContent?
+    private var panel: NSPanel?
+
+    private func makePanel() -> NSPanel {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.level = .statusBar
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        return panel
+    }
+
+    func track(_ button: NSStatusBarButton, content: MenuBarTooltipContent?) {
+        guard let content else {
+            stopTracking()
+            return
+        }
+        if self.button !== button {
+            stopTracking()
+            self.button = button
+            // The system can host the menu bar separately from the button's backing view.
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateHover() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            hoverTimer = timer
+        }
+        self.content = content
+    }
+
+    func stopTracking() {
+        endHover()
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+        button = nil
+        content = nil
+    }
+
+    private func endHover() {
+        hoverStartedAt = nil
+        if panel?.isVisible == true { panel?.orderOut(nil) }
+    }
+
+    private func updateHover() {
+        let pointer = NSEvent.mouseLocation
+        guard let button, let content, let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }),
+              pointer.y >= min(screen.visibleFrame.maxY, screen.frame.maxY - NSStatusBar.system.thickness) else {
+            endHover()
+            return
+        }
+        var frame = button.accessibilityFrame()
+        if #available(macOS 27.0, *) {
+            // The system selection highlight extends beyond the status item's accessibility bounds.
+            frame = frame.insetBy(dx: -8, dy: 0)
+        }
+        guard frame.contains(pointer) else {
+            endHover()
+            return
+        }
+        let now = ContinuousClock.now
+        let start = hoverStartedAt ?? now
+        hoverStartedAt = start
+        guard now - start >= .milliseconds(450) else { return }
+        show(content, below: frame, on: screen)
+    }
+
+    private func show(_ tooltip: MenuBarTooltipContent, below frame: NSRect, on screen: NSScreen) {
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        if displayedContent != tooltip {
+            let content = NSHostingView(rootView: MenuBarTooltipCard(tooltip: tooltip))
+            panel.contentView = content
+            panel.setContentSize(content.fittingSize)
+            displayedContent = tooltip
+        }
+        let size = panel.frame.size
+        let workArea = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        let x = min(max(frame.midX - size.width / 2, workArea.minX), workArea.maxX - size.width)
+        let y = max(workArea.minY, min(frame.minY - 6, workArea.maxY) - size.height)
+        let origin = NSPoint(x: x.rounded(), y: y.rounded())
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+}
+
+private struct MenuBarTooltipCard: View {
+    @Environment(\.dashboardStyle) private var style
+    let tooltip: MenuBarTooltipContent
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text(tooltip.amount)
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(Color.usagePrimaryText)
+                Text(tooltip.caption)
+                    .font(.system(size: style.heading, weight: .medium))
+                    .foregroundStyle(Color.usageMutedText)
+            }
+            .accessibilityElement(children: .combine)
+
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(tooltip.details, id: \.self) { detail in
+                    Text(detail)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .font(.system(size: style.resetTiming))
+            .foregroundStyle(Color.usageMutedText)
+        }
+        .monospaced()
+        .frame(width: 244, alignment: .leading)
+        .padding(13)
+        .fixedSize()
+        .background(Color(red: 0.09, green: 0.10, blue: 0.12), in: shape)
+        .overlay { shape.strokeBorder(.white.opacity(0.14)) }
+    }
+}

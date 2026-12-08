@@ -2,10 +2,17 @@ import AppKit
 import Foundation
 import UserNotifications
 
+struct MenuBarTooltipContent: Equatable {
+    let amount: String
+    let caption: String
+    let details: [String]
+}
+
 @MainActor
 final class UsageStore: ObservableObject {
     static let shared = UsageStore()
-    static let creditUseWarning = "Included usage is unavailable. Eligible requests may use credits."
+    private static let creditUseWarningLines = ["Included usage is unavailable.", "Eligible requests may use credits."]
+    static let creditUseWarning = creditUseWarningLines.joined(separator: " ")
 
     @Published private(set) var snapshot: CodexUsageSnapshot?
     @Published private(set) var isRefreshing = false
@@ -55,24 +62,64 @@ final class UsageStore: ObservableObject {
         return errorMessage != nil || Date().timeIntervalSince(snapshot.fetchedAt) >= 120
     }
 
-    var statusDescription: String {
-        guard let remainingWeeklyPercent, let snapshot else { return "ChatGPT usage unavailable" }
+    func statusDescription(showsUsed: Bool) -> String {
+        guard let snapshot else { return "ChatGPT usage unavailable" }
+        var messages: [String] = []
+        if creditsMayBeUsed {
+            if let balance = creditWarningBalance {
+                messages.append("\(balance) credits left.")
+            }
+            messages.append(Self.creditUseWarning)
+        }
+        if let weekly = snapshot.codexRateLimits.weeklyWindow {
+            let percentage = weekly.displayedPercent(showsUsed: showsUsed)
+            messages.append("ChatGPT weekly usage: \(percentage)% \(showsUsed ? "used" : "remaining").")
+            if !creditsMayBeUsed, let availableCreditsText {
+                messages.append("\(availableCreditsText).")
+            }
+        }
+        guard !messages.isEmpty else { return "ChatGPT usage unavailable" }
+        messages.append("Last updated \(UsageFormatters.fullDateTime.string(from: snapshot.fetchedAt)).")
         let freshness = isStale ? "Stale data. " : ""
-        let creditWarning = creditsMayBeUsed ? " \(Self.creditUseWarning)" : ""
-        return "\(freshness)ChatGPT weekly usage: \(remainingWeeklyPercent)% remaining.\(creditWarning) Last updated \(UsageFormatters.fullDateTime.string(from: snapshot.fetchedAt))."
+        return freshness + messages.joined(separator: " ")
     }
 
     var creditsMayBeUsed: Bool {
         !isStale && snapshot?.creditsMayBeUsed == true
     }
 
-    var remainingWeeklyPercent: Int? {
-        snapshot?.codexRateLimits.weeklyWindow?.remainingPercent
+    private var creditWarningBalance: String? {
+        creditsMayBeUsed ? snapshot?.codexRateLimits.credits?.formattedBalance : nil
     }
 
-    var menuBarPercentage: String {
-        guard let remainingWeeklyPercent else { return "--%" }
-        return "\(remainingWeeklyPercent)%\(isStale ? " !" : "")"
+    private var availableCreditsText: String? {
+        guard !isStale, let balance = snapshot?.codexRateLimits.credits?.formattedBalance else { return nil }
+        return "\(balance) credits available"
+    }
+
+    func menuBarTooltip(showsUsed: Bool) -> MenuBarTooltipContent? {
+        guard let snapshot else { return nil }
+        let updated = UsageFormatters.fullDateTime.string(from: snapshot.fetchedAt)
+        if let balance = creditWarningBalance {
+            return MenuBarTooltipContent(
+                amount: balance,
+                caption: "credits left",
+                details: Self.creditUseWarningLines + ["Updated \(updated)"]
+            )
+        }
+        guard let weekly = snapshot.codexRateLimits.weeklyWindow else { return nil }
+        let percentage = weekly.displayedPercent(showsUsed: showsUsed)
+        let details = [isStale ? "Stale data" : nil, "Updated \(updated)", availableCreditsText].compactMap { $0 }
+        return MenuBarTooltipContent(
+            amount: "\(percentage)%",
+            caption: showsUsed ? "used this week" : "left this week",
+            details: details
+        )
+    }
+
+    func menuBarPercentage(showsUsed: Bool) -> String {
+        guard let weekly = snapshot?.codexRateLimits.weeklyWindow else { return "--%" }
+        return "\(weekly.displayedPercent(showsUsed: showsUsed))%\(isStale ? " !" : "")"
     }
 
     func start() {

@@ -3,6 +3,7 @@ using System.IO;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace ChatGPTUsage.Windows;
 
@@ -48,6 +49,16 @@ internal static class CodexCliUpdateService
             ? version : null;
     }
 
+    internal static string? ParseVersionText(string output)
+    {
+        const string prefix = "codex-cli ";
+        const string format = @"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\z";
+        var line = output.Trim();
+        if (!line.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var version = line[prefix.Length..];
+        return version.Length <= 80 && Regex.IsMatch(version, format, RegexOptions.CultureInvariant) ? version : null;
+    }
+
     private static bool TryStableVersion(string text, out Version? version)
     {
         version = null;
@@ -78,6 +89,9 @@ internal static class CodexCliUpdateService
 
     public static async Task<Version?> InstalledVersionAsync(string path) =>
         ParseVersion(await RunAsync(path, "--version", captureOutput: true));
+
+    public static async Task<string?> InstalledVersionTextAsync(string path) =>
+        ParseVersionText(await RunAsync(path, "--version", captureOutput: true));
 
     public static async Task<bool> SupportsUpdateAsync(string path)
     {

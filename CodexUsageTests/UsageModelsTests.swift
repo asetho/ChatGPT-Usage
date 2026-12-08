@@ -123,20 +123,26 @@ final class UsageStoreTests: XCTestCase {
         }
 
         await store.refresh()?.value
-        XCTAssertEqual(store.menuBarPercentage, "60%")
+        XCTAssertEqual(store.menuBarPercentage(showsUsed: false), "60%")
+        XCTAssertEqual(store.menuBarPercentage(showsUsed: true), "40%")
+        XCTAssertTrue(store.statusDescription(showsUsed: true).contains("40% used"))
+        XCTAssertEqual(store.menuBarTooltip(showsUsed: true)?.amount, "40%")
+        XCTAssertEqual(store.menuBarTooltip(showsUsed: true)?.caption, "used this week")
         XCTAssertFalse(store.isStale)
 
         shouldFail = true
         await store.refresh()?.value
         XCTAssertEqual(store.snapshot, snapshot)
-        XCTAssertEqual(store.menuBarPercentage, "60% !")
-        XCTAssertTrue(store.statusDescription.contains("Stale data"))
+        XCTAssertEqual(store.menuBarPercentage(showsUsed: false), "60% !")
+        XCTAssertEqual(store.menuBarPercentage(showsUsed: true), "40% !")
+        XCTAssertTrue(store.statusDescription(showsUsed: false).contains("Stale data"))
+        XCTAssertEqual(store.menuBarTooltip(showsUsed: false)?.details.first, "Stale data")
 
         shouldFail = false
         await store.refresh()?.value
         XCTAssertFalse(store.isStale)
         XCTAssertNil(store.errorMessage)
-        XCTAssertEqual(store.menuBarPercentage, "60%")
+        XCTAssertEqual(store.menuBarPercentage(showsUsed: false), "60%")
     }
 
     func testOldSnapshotIsStaleEvenWithoutRefreshError() async {
@@ -144,13 +150,13 @@ final class UsageStoreTests: XCTestCase {
         await store.refresh()?.value
 
         XCTAssertTrue(store.isStale)
-        XCTAssertEqual(store.menuBarPercentage, "60% !")
+        XCTAssertEqual(store.menuBarPercentage(showsUsed: false), "60% !")
     }
 
     func testCreditWarningDisappearsWhenUsageDataBecomesStale() async {
         let snapshot = makeSnapshot(
             ordinaryUsageAllowed: false,
-            credits: CreditsSnapshot(hasCredits: true, unlimited: false, balance: "12")
+            credits: CreditsSnapshot(hasCredits: true, unlimited: false, balance: "12.01")
         )
         var shouldFail = false
         let store = UsageStore {
@@ -160,10 +166,35 @@ final class UsageStoreTests: XCTestCase {
 
         await store.refresh()?.value
         XCTAssertTrue(store.creditsMayBeUsed)
+        XCTAssertTrue(store.statusDescription(showsUsed: false).hasPrefix("13 credits left."))
+        let tooltip = store.menuBarTooltip(showsUsed: false)
+        XCTAssertEqual(tooltip?.amount, "13")
+        XCTAssertEqual(tooltip?.caption, "credits left")
+        let updated = UsageFormatters.fullDateTime.string(from: snapshot.fetchedAt)
+        XCTAssertEqual(tooltip?.details, [
+            "Included usage is unavailable.",
+            "Eligible requests may use credits.",
+            "Updated \(updated)"
+        ])
         shouldFail = true
         await store.refresh()?.value
         XCTAssertFalse(store.creditsMayBeUsed)
-        XCTAssertFalse(store.statusDescription.contains("may use credits"))
+        XCTAssertFalse(store.statusDescription(showsUsed: false).contains("credits"))
+    }
+
+    func testWeeklyTooltipShowsAvailableCreditsSeparatelyFromUsage() async {
+        let snapshot = makeSnapshot(
+            ordinaryUsageAllowed: true,
+            credits: CreditsSnapshot(hasCredits: true, unlimited: false, balance: "12.01")
+        )
+        let store = UsageStore(fetchSnapshot: { snapshot })
+
+        XCTAssertNil(store.menuBarTooltip(showsUsed: false))
+        await store.refresh()?.value
+        let tooltip = store.menuBarTooltip(showsUsed: false)
+        XCTAssertEqual(tooltip?.amount, "60%")
+        XCTAssertEqual(tooltip?.caption, "left this week")
+        XCTAssertEqual(tooltip?.details.last, "13 credits available")
     }
 
     private func makeSnapshot(fetchedAt: Date = Date(), ordinaryUsageAllowed: Bool? = nil,
