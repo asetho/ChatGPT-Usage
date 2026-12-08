@@ -510,9 +510,11 @@ struct UsageSettingsView: View {
             if let error = settings.executableError {
                 Text(error).font(.caption).foregroundStyle(.orange)
             }
-            Toggle("Automatically update Codex CLI", isOn: $settings.autoUpdateCodex)
-                .toggleStyle(.checkbox)
-                .help("Updates the selected standalone Codex CLI. Bundled copies update with their desktop app.")
+            if !store.isCodexBundled {
+                Toggle("Automatically update Codex CLI", isOn: $settings.autoUpdateCodex)
+                    .toggleStyle(.checkbox)
+                    .help("Updates the selected standalone Codex CLI.")
+            }
             CodexCLISection(store: store, showsCheckButton: true)
 
             Divider()

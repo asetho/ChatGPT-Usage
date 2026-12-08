@@ -39,13 +39,22 @@ enum CodexCLIUpdateService {
     }
 
     static func installedVersion(at path: String) async throws -> SemanticVersion? {
-        version(from: try await run(path, arguments: ["--version"], captureOutput: true))
+        try await installedVersionText(at: path).flatMap(SemanticVersion.init)
     }
 
-    static func version(from output: String) -> SemanticVersion? {
+    static func installedVersionText(at path: String) async throws -> String? {
+        versionText(from: try await run(path, arguments: ["--version"], captureOutput: true))
+    }
+
+    static func versionText(from output: String) -> String? {
+        let prefix = "codex-cli "
         let line = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard line.hasPrefix("codex-cli ") else { return nil }
-        return SemanticVersion(String(line.dropFirst("codex-cli ".count)))
+        guard line.hasPrefix(prefix) else { return nil }
+        let version = String(line.dropFirst(prefix.count))
+        let format = #"^[vV]?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"#
+        guard version.utf8.count <= 80,
+              version.range(of: format, options: .regularExpression) != nil else { return nil }
+        return version
     }
 
     static func isBundled(_ path: String) -> Bool {

@@ -17,9 +17,10 @@ final class UsageStore: ObservableObject {
     @Published private(set) var isInstallingUpdate = false
     @Published private(set) var updateInstallStatus: String?
     @Published private(set) var updateInstallError: String?
-    @Published private(set) var installedCodexVersion: SemanticVersion?
+    @Published private(set) var installedCodexVersion: String?
     @Published private(set) var latestCodexRelease: CodexCLIRelease?
     @Published private(set) var availableCodexUpdate: CodexCLIRelease?
+    @Published private(set) var isCodexBundled = false
     @Published private(set) var canInstallCodexUpdate = false
     @Published private(set) var isCheckingCodexUpdate = false
     @Published private(set) var isInstallingCodexUpdate = false
@@ -154,7 +155,9 @@ final class UsageStore: ObservableObject {
         codexUpdateStatus = nil
         availableCodexUpdate = nil
         installedCodexVersion = nil
+        latestCodexRelease = nil
         canInstallCodexUpdate = false
+        isCodexBundled = codexExecutable.map(CodexCLIUpdateService.isBundled) == true
         refresh()
         Task {
             while isCheckingCodexUpdate { try? await Task.sleep(nanoseconds: 100_000_000) }
@@ -177,22 +180,33 @@ final class UsageStore: ObservableObject {
         if isManual { codexUpdateStatus = nil }
         let executable = codexExecutable
         if executable != codexUpdatePath {
+            codexUpdateStatus = nil
             availableCodexUpdate = nil
             installedCodexVersion = nil
+            latestCodexRelease = nil
             canInstallCodexUpdate = false
             attemptedCodexUpdate = nil
             codexUpdatePath = executable
         }
+        let isBundled = executable.map(CodexCLIUpdateService.isBundled) == true
+        isCodexBundled = isBundled
         guard let executable else {
             if isManual { codexUpdateStatus = "Codex CLI was not found." }
             return
         }
 
+        if isBundled {
+            availableCodexUpdate = nil
+            latestCodexRelease = nil
+            canInstallCodexUpdate = false
+            codexUpdateStatus = "The desktop app manages this copy of Codex."
+        }
         do {
-            let version = try await CodexCLIUpdateService.installedVersion(at: executable)
+            let versionText = try await CodexCLIUpdateService.installedVersionText(at: executable)
             guard executable == codexExecutable, !Task.isCancelled else { return }
-            installedCodexVersion = version
-            guard let version else {
+            installedCodexVersion = versionText
+            guard !isBundled else { return }
+            guard let version = versionText.flatMap(SemanticVersion.init) else {
                 availableCodexUpdate = nil
                 canInstallCodexUpdate = false
                 if isManual { codexUpdateStatus = "Update checks require a stable Codex CLI version." }
@@ -201,12 +215,6 @@ final class UsageStore: ObservableObject {
             let latest = try await CodexCLIUpdateService.latestRelease()
             guard executable == codexExecutable, !Task.isCancelled else { return }
             latestCodexRelease = latest
-            if CodexCLIUpdateService.isBundled(executable) {
-                availableCodexUpdate = nil
-                canInstallCodexUpdate = false
-                codexUpdateStatus = "The desktop app manages this copy of Codex."
-                return
-            }
             guard let latest, latest.version > version else {
                 availableCodexUpdate = nil
                 canInstallCodexUpdate = false
@@ -224,7 +232,7 @@ final class UsageStore: ObservableObject {
                 Task { await notifyCodexUpdate(latest) }
             }
         } catch {
-            if isManual { codexUpdateStatus = "Unable to check for Codex CLI updates right now." }
+            if isManual, !isBundled { codexUpdateStatus = "Unable to check for Codex CLI updates right now." }
         }
     }
 
@@ -256,7 +264,7 @@ final class UsageStore: ObservableObject {
             }
             guard let installed = try await CodexCLIUpdateService.installedVersion(at: path),
                   installed >= update.version else { throw URLError(.cannotOpenFile) }
-            installedCodexVersion = installed
+            installedCodexVersion = installed.description
             availableCodexUpdate = nil
             codexUpdateStatus = "Codex CLI \(installed) is installed."
         } catch {

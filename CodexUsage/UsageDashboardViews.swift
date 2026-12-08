@@ -415,15 +415,15 @@ struct CodexCLISection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            let installed = store.installedCodexVersion?.description ?? "—"
+            let installed = store.installedCodexVersion ?? "—"
             let latest = store.latestCodexRelease?.version.description ?? "—"
             if showsCheckButton {
                 DetailRow(title: "Installed", value: installed)
-                DetailRow(title: "Latest stable", value: latest)
+                if !store.isCodexBundled { DetailRow(title: "Latest stable", value: latest) }
             } else {
                 dashboardHeading("codex cli", size: style.heading)
                 DashboardMetric(title: "installed", value: installed)
-                DashboardMetric(title: "latest", value: latest)
+                if !store.isCodexBundled { DashboardMetric(title: "latest", value: latest) }
             }
 
             if let update = store.availableCodexUpdate {
@@ -443,7 +443,7 @@ struct CodexCLISection: View {
             if let status = store.codexUpdateStatus {
                 Text(status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if showsCheckButton {
+            if showsCheckButton, !store.isCodexBundled {
                 Button(store.isCheckingCodexUpdate ? "Checking…" : "Check for CLI Updates") {
                     store.checkCodexUpdatesManually()
                 }
