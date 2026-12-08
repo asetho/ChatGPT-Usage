@@ -2,14 +2,25 @@ import AppKit
 import SwiftUI
 
 struct UsageMenuView: View {
+    @Environment(\.dashboardStyle) private var style
     @ObservedObject var store: UsageStore
     var maximumHeight: CGFloat? = nil
+    var width: CGFloat = 400
     @ObservedObject private var settings = AppSettings.shared
     @State private var isShowingSettings = false
     @State private var isAdditionalLimitsExpanded = false
-    @AppStorage("tokenUsageExpanded") private var isTokenUsageExpanded = false
+    @State private var localActivity: LocalCodexActivity?
+    @State private var overviewHeight: CGFloat?
 
     private let usageDashboardURL = URL(string: "https://chatgpt.com/settings/usage?tab=overview")!
+    private let weeklyCardOuterInset: CGFloat = 10
+    private var horizontalInset: CGFloat { style.sideMargin }
+
+    private var accentStyle: DashboardStyle {
+        var result = style
+        result.accent = settings.dashboardAccentColor
+        return result
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,29 +28,14 @@ struct UsageMenuView: View {
 
             Divider()
 
-            if let error = store.errorMessage, let snapshot = store.snapshot {
-                errorBanner(error, fetchedAt: snapshot.fetchedAt)
-                Divider()
-            }
-
-            if let snapshot = store.snapshot {
-                usageContent(snapshot)
-            } else if store.isRefreshing {
-                loadingContent
-            } else {
-                unavailableContent
-            }
-
-            if let update = store.availableUpdate {
-                Divider()
-                updateBanner(update)
-            }
+            ScrollView { dashboardContent }
+                .frame(maxHeight: overviewHeight)
 
             Divider()
             footer
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 280)
+        .frame(width: width)
         .frame(maxHeight: maximumHeight, alignment: .top)
         .background {
             ZStack {
@@ -47,8 +43,72 @@ struct UsageMenuView: View {
                 Color.black.opacity(0.58)
             }
         }
+        .monospaced()
+        .foregroundStyle(Color.usagePrimaryText)
+        .environment(\.dashboardStyle, accentStyle)
         .preferredColorScheme(.dark)
         .fixedSize(horizontal: false, vertical: true)
+        .onPreferenceChange(OverviewHeightKey.self) { overviewHeight = $0 }
+        .task(id: store.snapshot?.fetchedAt) { localActivity = await LocalCodexActivity.readToday() }
+    }
+
+    private var dashboardContent: some View {
+        VStack(spacing: 0) {
+            dashboardOverview
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: OverviewHeightKey.self, value: proxy.size.height)
+                    }
+                }
+
+            if let usage = store.snapshot?.accountUsage {
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    dashboardHeading("lifetime/streak", size: style.heading)
+                    HStack(spacing: 14) {
+                        DashboardMetric(title: "lifetime", value: UsageFormatters.tokenCount(usage.summary.lifetimeTokens))
+                        if let streak = usage.summary.currentStreakDays {
+                            DashboardMetric(title: "current streak", value: "\(streak) days")
+                        }
+                    }
+                }
+                .padding(.horizontal, horizontalInset)
+                .padding(.vertical, 11)
+            }
+
+            Divider()
+            CodexCLISection(store: store, showsCheckButton: false)
+                .padding(.horizontal, horizontalInset)
+                .padding(.vertical, 10)
+        }
+    }
+
+    private var dashboardOverview: some View {
+        VStack(spacing: 0) {
+            if let error = store.errorMessage, let snapshot = store.snapshot {
+                errorBanner(error, fetchedAt: snapshot.fetchedAt)
+                Divider()
+            }
+            if let snapshot = store.snapshot {
+                usageContent(snapshot)
+            } else if store.isRefreshing {
+                loadingContent
+            } else {
+                unavailableContent
+            }
+            if let update = store.availableUpdate {
+                Divider()
+                updateBanner(update)
+            }
+        }
+    }
+
+    private struct OverviewHeightKey: PreferenceKey {
+        static let defaultValue: CGFloat? = nil
+
+        static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+            value = nextValue() ?? value
+        }
     }
 
     private var header: some View {
@@ -62,8 +122,18 @@ struct UsageMenuView: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Usage remaining")
-                    .font(.system(size: 16, weight: .semibold))
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text("Usage").font(.system(size: style.title, weight: .semibold))
+                    dashboardHeading("codex", size: style.heading, tint: settings.dashboardAccentColor)
+                    if let plan = store.snapshot?.codexRateLimits.planType, !plan.isEmpty {
+                        Text(plan.replacingOccurrences(of: "_", with: " ").lowercased())
+                            .font(.system(size: style.secondary))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityElement(children: .combine)
 
                 if store.errorMessage == nil, let fetchedAt = store.snapshot?.fetchedAt {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -73,7 +143,7 @@ struct UsageMenuView: View {
                             }
                             Text("\(store.isStale ? "Stale · updated" : "Updated") \(UsageFormatters.updateAgeLabel(fetchedAt, now: context.date))")
                         }
-                        .font(.caption)
+                        .font(.system(size: style.resetTiming))
                         .foregroundStyle(store.isStale ? .orange : .secondary)
                         .lineLimit(1)
                         .help("Last successful update: \(UsageFormatters.fullDateTime.string(from: fetchedAt))")
@@ -101,23 +171,29 @@ struct UsageMenuView: View {
                 UsageSettingsView(settings: settings, store: store)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
+        .padding(.horizontal, horizontalInset)
+        .padding(.top, style.headerTopPadding)
+        .padding(.bottom, style.headerBottomPadding)
     }
 
     @ViewBuilder
     private func usageContent(_ snapshot: CodexUsageSnapshot) -> some View {
         VStack(spacing: 0) {
-            VStack(spacing: 10) {
-                UsageWindowRow(
-                    title: "Weekly",
-                    window: snapshot.codexRateLimits.weeklyWindow,
-                    showsFullResetDate: true
+            if let weekly = snapshot.codexRateLimits.weeklyWindow {
+                WeeklyUsageCard(
+                    window: weekly,
+                    fetchedAt: snapshot.fetchedAt,
+                    isStale: store.isStale,
+                    uses24HourTime: settings.uses24HourTime,
+                    showsUsed: settings.showsWeeklyUsageUsed
                 )
+                .padding(.horizontal, horizontalInset)
+                .padding(.vertical, weeklyCardOuterInset)
+            } else {
+                UsageWindowRow(title: dashboardHeading("weekly", size: style.heading), window: nil, showsFullResetDate: true)
+                    .padding(.horizontal, horizontalInset)
+                    .padding(.vertical, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 6)
 
             if store.creditsMayBeUsed {
                 statusWarning(UsageStore.creditUseWarning)
@@ -125,66 +201,62 @@ struct UsageMenuView: View {
                 statusWarning("A usage limit has been reached.")
             }
 
-            if let resetTitle = availableResetTitle(snapshot) {
-                Button(action: openUsageDashboard) {
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(resetTitle)
-                            if let expiration = resetExpirationTitle(snapshot) {
-                                Text(expiration)
-                                    .font(.caption)
+            let resetCount = snapshot.rateLimitResetCredits?.availableCount ?? 0
+            let creditBalance = availableCreditBalance(snapshot.codexRateLimits.credits)
+            if resetCount > 0 || creditBalance != nil {
+                let followsWeeklyCard = snapshot.codexRateLimits.weeklyWindow != nil
+                    && !store.creditsMayBeUsed && snapshot.codexRateLimits.rateLimitReachedType == nil
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if resetCount > 0 {
+                        Button(action: openUsageDashboard) {
+                            Label {
+                                let resetCaption = resetCount == 1 ? "reset available" : "resets available"
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(String(resetCount))
+                                        .font(.system(size: style.resetCount))
+                                        .monospacedDigit()
+                                        .minimumScaleFactor(0.8)
+                                    usageSummaryLabel(resetCaption)
+                                        .layoutPriority(1)
+                                }
+                                .accessibilityElement(children: .combine)
+                            } icon: {
+                                LucideIcon("ExternalLink", size: 13)
                                     .foregroundStyle(.secondary)
                             }
+                            .labelStyle(ResetLinkLabelStyle())
                         }
-                        LucideIcon("ExternalLink", size: 14)
-                            .foregroundStyle(.secondary)
-                        Spacer()
+                        .buttonStyle(.plain)
+                        .help(resetExpirationTitle(snapshot) ?? "Open usage settings")
+                        .accessibilityHint(resetExpirationTitle(snapshot) ?? "Opens usage settings")
                     }
-                    .contentShape(Rectangle())
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    Spacer(minLength: 0)
+                    if let creditBalance {
+                        usageSummaryLabel("credits")
+                        Text(creditBalance)
+                            .font(.system(size: style.resetCount))
+                            .monospacedDigit()
+                    }
                 }
-                .buttonStyle(.plain)
+                .lineLimit(1)
+                .padding(.horizontal, horizontalInset)
+                .padding(.top, followsWeeklyCard ? max(0, style.weeklySummaryGap - weeklyCardOuterInset) : 7)
+                .padding(.bottom, 7)
             }
 
-            if let creditBalance = availableCreditBalance(snapshot.codexRateLimits.credits) {
-                DetailRow(title: "Credits available", value: creditBalance)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-            }
-
-            if !snapshot.additionalRateLimits.isEmpty || snapshot.accountUsage != nil {
+            if snapshot.accountUsage != nil || localActivity != nil {
                 Divider()
+                UsageActivityView(snapshot: snapshot, localActivity: localActivity)
+                    .padding(.horizontal, horizontalInset)
+                    .padding(.vertical, 12)
+            }
 
-                VStack(spacing: 8) {
-                    let additionalLimits = snapshot.additionalRateLimits
-                    if !additionalLimits.isEmpty {
-                        ExpandableSection("Additional limits", isExpanded: $isAdditionalLimitsExpanded) {
-                            ViewThatFits(in: .vertical) {
-                                additionalLimitsList(additionalLimits)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                ScrollView {
-                                    additionalLimitsList(additionalLimits)
-                                }
-                                .accessibilityLabel("Additional limits")
-                            }
-                        }
-                    }
-
-                    if let usage = snapshot.accountUsage {
-                        ExpandableSection("Token usage", isExpanded: $isTokenUsageExpanded) {
-                            VStack(spacing: 7) {
-                                DetailRow(title: "Today", value: UsageFormatters.tokenCount(snapshot.todayTokens))
-                                DetailRow(title: "Lifetime", value: UsageFormatters.tokenCount(usage.summary.lifetimeTokens))
-                                if let streak = usage.summary.currentStreakDays {
-                                    DetailRow(title: "Current streak", value: "\(streak) days")
-                                }
-                            }
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
+            if !snapshot.additionalRateLimits.isEmpty {
+                Divider()
+                ExpandableSection("Additional limits", isExpanded: $isAdditionalLimitsExpanded) {
+                    additionalLimitsList(snapshot.additionalRateLimits)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, horizontalInset)
                 .padding(.vertical, 11)
             }
         }
@@ -206,6 +278,7 @@ struct UsageMenuView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, horizontalInset)
         .padding(.vertical, 28)
     }
 
@@ -220,7 +293,7 @@ struct UsageMenuView: View {
             HStack {
                 Button("Try Again") { store.refresh() }
                 Button("Choose Codex…") {
-                    if settings.chooseExecutable() { store.refresh() }
+                    if settings.chooseExecutable() { store.codexExecutableDidChange() }
                 }
             }
             if let error = settings.executableError {
@@ -228,7 +301,8 @@ struct UsageMenuView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
+        .padding(.horizontal, horizontalInset)
+        .padding(.vertical, 16)
     }
 
     private func statusWarning(_ message: String) -> some View {
@@ -237,10 +311,10 @@ struct UsageMenuView: View {
         } icon: {
             LucideIcon("LimitReached")
         }
-            .font(.callout)
+            .font(.system(size: style.secondary))
             .foregroundStyle(.orange)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, horizontalInset)
             .padding(.bottom, 8)
     }
 
@@ -255,7 +329,9 @@ struct UsageMenuView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, horizontalInset)
+        .padding(.vertical, 12)
     }
 
     private func updateBanner(_ update: AvailableUpdate) -> some View {
@@ -286,7 +362,7 @@ struct UsageMenuView: View {
                 Link("View release", destination: update.releaseURL)
             }.font(.caption)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, horizontalInset)
         .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
     }
@@ -299,7 +375,7 @@ struct UsageMenuView: View {
             }
             HStack(spacing: 12) {
                 Button(action: AppDelegate.openChatGPT) {
-                    Label { Text("Open ChatGPT") } icon: { LucideIcon("ExternalLink", size: 12) }
+                    Label { Text("open ChatGPT") } icon: { LucideIcon("ExternalLink", size: 12) }
                 }
                 .help("Open the ChatGPT app or chatgpt.com")
 
@@ -307,25 +383,28 @@ struct UsageMenuView: View {
 
                 HStack(spacing: 14) {
                     Button(action: { store.refresh() }) {
-                        Label { Text("Refresh") } icon: { LucideIcon("Refresh", size: 12) }
+                        Label { Text("refresh") } icon: { LucideIcon("Refresh", size: 12) }
                     }
                     .disabled(store.isRefreshing)
                     .help("Refresh usage")
 
-                    Button("Quit") { NSApplication.shared.terminate(nil) }
+                    Button("quit") { NSApplication.shared.terminate(nil) }
                 }
                 .fixedSize()
             }
             .buttonStyle(.plain)
+            .font(.system(size: style.resetTiming))
+            .foregroundStyle(Color.usageMutedText)
         }
-        .font(.caption)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
+        .padding(.horizontal, horizontalInset)
+        .padding(.top, style.footerTopPadding)
+        .padding(.bottom, style.footerBottomPadding)
     }
 
-    private func availableResetTitle(_ snapshot: CodexUsageSnapshot) -> String? {
-        guard let count = snapshot.rateLimitResetCredits?.availableCount, count > 0 else { return nil }
-        return count == 1 ? "1 reset available" : "\(count) resets available"
+    private func usageSummaryLabel(_ title: String) -> Text {
+        Text(title)
+            .font(.system(size: style.balanceCaption))
+            .foregroundColor(.secondary)
     }
 
     private func availableCreditBalance(_ credits: CreditsSnapshot?) -> String? {
@@ -342,6 +421,15 @@ struct UsageMenuView: View {
 
     private func openUsageDashboard() {
         NSWorkspace.shared.open(usageDashboardURL)
+    }
+
+    private struct ResetLinkLabelStyle: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 5) {
+                configuration.title
+                configuration.icon
+            }
+        }
     }
 }
 
@@ -377,9 +465,30 @@ struct UsageSettingsView: View {
                 Button("Open Login Items") { settings.openLoginSettings() }
             }
 
+            Picker("Time format", selection: $settings.uses24HourTime) {
+                Text("12-hour").tag(false)
+                Text("24-hour").tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            Picker("Weekly percentage", selection: $settings.showsWeeklyUsageUsed) {
+                Text("Left").tag(false)
+                Text("Used").tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 8) {
+                ColorPicker("Accent color", selection: Binding(
+                    get: { settings.dashboardAccentColor },
+                    set: { settings.setDashboardAccentColor($0) }
+                ), supportsOpacity: false)
+                Button("Reset") { settings.resetDashboardAccentColor() }
+                    .accessibilityLabel("Reset accent color")
+            }
+
             Divider()
 
-            Text("Codex").font(.subheadline.weight(.semibold))
+            Text("Codex CLI").font(.subheadline.weight(.semibold))
             Text(settings.codexExecutablePath == nil ? "Automatic detection" : "Selected executable")
                 .font(.caption).foregroundStyle(.secondary)
             Text(settings.codexExecutablePath ?? CodexExecutableLocator.find() ?? "Codex was not found.")
@@ -389,18 +498,24 @@ struct UsageSettingsView: View {
 
             HStack {
                 Button("Choose…") {
-                    if settings.chooseExecutable() { store.refresh() }
+                    if settings.chooseExecutable() { store.codexExecutableDidChange() }
                 }
                 if settings.codexExecutablePath != nil {
                     Button("Use Automatic") {
                         settings.useAutomaticDetection()
-                        store.refresh()
+                        store.codexExecutableDidChange()
                     }
                 }
             }
             if let error = settings.executableError {
                 Text(error).font(.caption).foregroundStyle(.orange)
             }
+            if !store.isCodexBundled {
+                Toggle("Automatically update Codex CLI", isOn: $settings.autoUpdateCodex)
+                    .toggleStyle(.checkbox)
+                    .help("Updates the selected standalone Codex CLI.")
+            }
+            CodexCLISection(store: store, showsCheckButton: true)
 
             Divider()
 
@@ -432,6 +547,9 @@ struct UsageSettingsView: View {
                 .help("Open ChatGPT Usage on GitHub")
                 .accessibilityLabel("Open ChatGPT Usage on GitHub")
             }
+
+            Toggle("Automatically update ChatGPT Usage", isOn: $settings.autoUpdateApp)
+                .toggleStyle(.checkbox)
 
             if let status = store.updateCheckStatus {
                 Text(status)
@@ -490,6 +608,7 @@ struct UsageSettingsView: View {
         }
         .padding(14)
         .frame(width: 320)
+        .monospaced(false)
         .preferredColorScheme(.dark)
         .onAppear {
             settings.reloadLoginStatus()
@@ -632,7 +751,7 @@ private struct ActiveDarkGlassBackground: NSViewRepresentable {
 }
 
 private struct UsageWindowRow: View {
-    let title: String
+    let title: Text
     let window: RateLimitWindow?
     var showsFullResetDate = false
     var fontSize: CGFloat = 15
@@ -640,8 +759,7 @@ private struct UsageWindowRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 12) {
-                Text(title)
-                    .foregroundStyle(.primary)
+                title
 
                 Spacer()
 
@@ -695,11 +813,11 @@ private struct AdditionalLimitView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             if let fiveHourWindow = limit.fiveHourWindow {
-                UsageWindowRow(title: "5h", window: fiveHourWindow, fontSize: 14)
+                UsageWindowRow(title: Text("5h"), window: fiveHourWindow, fontSize: 14)
             }
             if let weeklyWindow = limit.weeklyWindow {
                 UsageWindowRow(
-                    title: "Weekly",
+                    title: Text("Weekly"),
                     window: weeklyWindow,
                     showsFullResetDate: true,
                     fontSize: 14
@@ -709,7 +827,7 @@ private struct AdditionalLimitView: View {
     }
 }
 
-private struct DetailRow: View {
+struct DetailRow: View {
     let title: String
     let value: String
 

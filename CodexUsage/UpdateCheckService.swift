@@ -105,7 +105,7 @@ private struct GitHubRelease: Decodable {
     }
 }
 
-private struct SemanticVersion: Comparable, CustomStringConvertible {
+struct SemanticVersion: Comparable, CustomStringConvertible {
     let major: Int
     let minor: Int
     let patch: Int

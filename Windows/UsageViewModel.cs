@@ -5,15 +5,15 @@ using System.Windows;
 
 namespace ChatGPTUsage.Windows;
 
-public sealed class UsageViewModel : INotifyPropertyChanged
+public sealed partial class UsageViewModel : INotifyPropertyChanged
 {
     private bool isRefreshing;
     private bool lastRefreshFailed;
     private DateTimeOffset? lastSuccessfulRefresh;
+    private UsageSnapshot? lastSnapshot;
     private readonly Func<Task<UsageSnapshot>> fetchSnapshot;
     private readonly Func<Task<AvailableUpdateInfo?>> fetchUpdate;
     private string weeklyRemaining = "—";
-    private string weeklyReset = "—";
     private string resetTitle = "";
     private string resetExpiration = "";
     private string creditBalance = "";
@@ -23,9 +23,7 @@ public sealed class UsageViewModel : INotifyPropertyChanged
     private string updateCheckStatus = "";
     private string? updateUrl;
     private Visibility additionalLimitsVisibility = Visibility.Collapsed;
-    private Visibility tokenUsageVisibility = Visibility.Collapsed;
     private Visibility updateAvailableVisibility = Visibility.Collapsed;
-    private Visibility resetExpirationVisibility = Visibility.Collapsed;
     private Visibility resetVisibility = Visibility.Collapsed;
     private Visibility creditVisibility = Visibility.Collapsed;
     private bool creditsMayBeUsed;
@@ -35,8 +33,18 @@ public sealed class UsageViewModel : INotifyPropertyChanged
     private bool isInstallingUpdate;
     private string updateInstallStatus = "";
     private string updateInstallError = UpdateInstaller.TakePreviousError() ?? "";
+    private CodexCliRelease? latestCodexRelease;
+    private CodexCliRelease? availableCodexUpdate;
+    private CodexCliRelease? attemptedCodexUpdate;
+    private Version? installedCodexVersion;
+    private string? codexUpdatePath;
+    private string codexUpdateStatus = "";
+    private bool isCheckingCodexUpdate;
+    private bool isInstallingCodexUpdate;
+    private bool codexSupportsUpdate;
 
     public event PropertyChangedEventHandler? PropertyChanged;
+    internal event Action<string>? CodexUpdateAvailable;
 
     public UsageViewModel() : this(() => CodexUsageService.FetchAsync()) { }
 
@@ -47,10 +55,8 @@ public sealed class UsageViewModel : INotifyPropertyChanged
     }
 
     public ObservableCollection<LimitDisplay> AdditionalLimits { get; } = [];
-    public ObservableCollection<UsageDetail> TokenUsage { get; } = [];
 
     public string WeeklyRemaining { get => weeklyRemaining; private set => Set(ref weeklyRemaining, value); }
-    public string WeeklyReset { get => weeklyReset; private set => Set(ref weeklyReset, value); }
     public string ResetTitle { get => resetTitle; private set => Set(ref resetTitle, value); }
     public string ResetExpiration { get => resetExpiration; private set => Set(ref resetExpiration, value); }
     public string CreditBalance { get => creditBalance; private set => Set(ref creditBalance, value); }
@@ -103,14 +109,12 @@ public sealed class UsageViewModel : INotifyPropertyChanged
     public string? UpdateUrl { get => updateUrl; private set => Set(ref updateUrl, value); }
     public string UpdateInstallStatus { get => updateInstallStatus; private set => Set(ref updateInstallStatus, value); }
     public string UpdateInstallError => updateInstallError;
-    public bool CanInstallUpdate => availableUpdate?.Package is not null && !isInstallingUpdate;
+    public bool CanInstallUpdate => availableUpdate?.Package is not null && !isInstallingUpdate && !isInstallingCodexUpdate;
     public Visibility InstallUpdateVisibility => availableUpdate?.Package is not null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility UpdateProgressVisibility => isInstallingUpdate ? Visibility.Visible : Visibility.Collapsed;
     public Visibility UpdateInstallErrorVisibility => string.IsNullOrEmpty(updateInstallError) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility AdditionalLimitsVisibility { get => additionalLimitsVisibility; private set => Set(ref additionalLimitsVisibility, value); }
-    public Visibility TokenUsageVisibility { get => tokenUsageVisibility; private set => Set(ref tokenUsageVisibility, value); }
     public Visibility UpdateAvailableVisibility { get => updateAvailableVisibility; private set => Set(ref updateAvailableVisibility, value); }
-    public Visibility ResetExpirationVisibility { get => resetExpirationVisibility; private set => Set(ref resetExpirationVisibility, value); }
     public Visibility ResetVisibility { get => resetVisibility; private set => Set(ref resetVisibility, value); }
     public Visibility CreditVisibility { get => creditVisibility; private set => Set(ref creditVisibility, value); }
     public Visibility CreditWarningVisibility => creditsMayBeUsed && !IsStale ? Visibility.Visible : Visibility.Collapsed;
@@ -123,6 +127,16 @@ public sealed class UsageViewModel : INotifyPropertyChanged
     public string WidgetToolTip => $"{TrayText}." +
         (CreditWarningVisibility == Visibility.Visible ? " Included usage unavailable; eligible requests may use credits." : "") +
         $" {RefreshStatus}. Click to open usage. Drag to move.";
+    public string CodexVersions => $"Installed: {installedCodexVersion?.ToString() ?? "—"}   Latest: {latestCodexRelease?.Version.ToString() ?? "—"}";
+    public string CodexUpdateStatus => codexUpdateStatus;
+    public Visibility CodexUpdateStatusVisibility => string.IsNullOrEmpty(CodexUpdateStatus) ? Visibility.Collapsed : Visibility.Visible;
+    public string CodexUpdateTitle => availableCodexUpdate is { } update ? $"Codex CLI {update.Version} is available" : "";
+    public string CodexUpdateUrl => availableCodexUpdate?.Url ?? CodexCliUpdateService.Instructions;
+    public Visibility CodexUpdateVisibility => availableCodexUpdate is null ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility InstallCodexVisibility => codexSupportsUpdate && availableCodexUpdate is not null ? Visibility.Visible : Visibility.Collapsed;
+    public bool CanCheckCodexUpdate => !isCheckingCodexUpdate && !isInstallingCodexUpdate && !isInstallingUpdate;
+    public bool CanInstallCodexUpdate => CanCheckCodexUpdate && availableCodexUpdate is not null && codexSupportsUpdate;
+    public string CodexUpdateLinkLabel => codexSupportsUpdate ? "View release" : "Update instructions";
 
     public void UpdateFreshnessStatus()
     {
@@ -142,6 +156,7 @@ public sealed class UsageViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CreditWarningVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(WidgetRemainingVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HeaderStaleVisibility)));
+        NotifyDashboardFreshness();
     }
 
     public Task RefreshAsync() => RefreshAsync(showErrors: true);
@@ -150,16 +165,29 @@ public sealed class UsageViewModel : INotifyPropertyChanged
 
     public Task CheckForUpdatesAsync() => CheckForUpdatesAsync(isManual: false);
 
+    internal async Task<bool> TryAutoUpdateAppAsync()
+    {
+        if (!AppSettings.AutoUpdateApp || !CanInstallUpdate || availableUpdate is not { } update ||
+            AppSettings.LastAutomaticAppUpdateVersion == update.Version) return false;
+        try
+        {
+            // The existing updater can reopen the old version on failure. Avoid a restart loop.
+            AppSettings.LastAutomaticAppUpdateVersion = update.Version;
+        }
+        catch { return false; }
+        return await PrepareAvailableUpdateAsync();
+    }
+
     public async Task<bool> PrepareAvailableUpdateAsync()
     {
-        if (isInstallingUpdate || availableUpdate?.Package is null) return false;
+        if (!CanInstallUpdate || availableUpdate is not { } update) return false;
         isInstallingUpdate = true;
         updateInstallError = "";
         NotifyUpdateState();
         var prepared = false;
         try
         {
-            await UpdateInstaller.PrepareAndLaunchAsync(availableUpdate, value => UpdateInstallStatus = value);
+            await UpdateInstaller.PrepareAndLaunchAsync(update, value => UpdateInstallStatus = value);
             prepared = true;
             return true;
         }
@@ -176,9 +204,121 @@ public sealed class UsageViewModel : INotifyPropertyChanged
         }
     }
 
+    private static string? CodexExecutable() => CodexCliUpdateService.ResolveExecutable(CodexUsageService.FindExecutable());
+
+    private void NotifyCodexUpdateState()
+    {
+        foreach (var name in new[] { nameof(CodexVersions), nameof(InstalledCodexVersion), nameof(LatestCodexVersion), nameof(CodexUpdateStatus), nameof(CodexUpdateStatusVisibility), nameof(CodexUpdateTitle),
+            nameof(CodexUpdateUrl), nameof(CodexUpdateVisibility), nameof(InstallCodexVisibility), nameof(CanCheckCodexUpdate),
+            nameof(CanInstallCodexUpdate), nameof(CodexUpdateLinkLabel), nameof(CanInstallUpdate) })
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
+    public async Task CheckCodexUpdatesAsync(bool isManual = false)
+    {
+        if (!CanCheckCodexUpdate) return;
+        isCheckingCodexUpdate = true;
+        if (isManual) codexUpdateStatus = "Checking Codex CLI…";
+        NotifyCodexUpdateState();
+        try
+        {
+            var path = CodexExecutable();
+            if (!string.Equals(path, codexUpdatePath, StringComparison.OrdinalIgnoreCase))
+            {
+                availableCodexUpdate = null;
+                attemptedCodexUpdate = null;
+                installedCodexVersion = null;
+                codexSupportsUpdate = false;
+                codexUpdatePath = path;
+                if (!isManual) codexUpdateStatus = "";
+            }
+            if (path is null)
+            {
+                if (isManual) codexUpdateStatus = "Codex CLI was not found.";
+                return;
+            }
+            var version = await CodexCliUpdateService.InstalledVersionAsync(path);
+            if (!string.Equals(path, CodexExecutable(), StringComparison.OrdinalIgnoreCase)) return;
+            installedCodexVersion = version;
+            if (version is null)
+            {
+                availableCodexUpdate = null;
+                codexSupportsUpdate = false;
+                if (isManual) codexUpdateStatus = "Update checks require a stable Codex CLI version.";
+                return;
+            }
+            var latest = await CodexCliUpdateService.LatestReleaseAsync();
+            if (!string.Equals(path, CodexExecutable(), StringComparison.OrdinalIgnoreCase)) return;
+            latestCodexRelease = latest;
+            var bundled = CodexCliUpdateService.IsBundled(path);
+            if (bundled || latest is null || latest.Version <= version)
+            {
+                availableCodexUpdate = null;
+                codexSupportsUpdate = false;
+                if (bundled) codexUpdateStatus = "The desktop app manages this copy of Codex.";
+                else if (isManual) codexUpdateStatus = "Codex CLI is up to date.";
+                return;
+            }
+            var supported = await CodexCliUpdateService.SupportsUpdateAsync(path);
+            if (!string.Equals(path, CodexExecutable(), StringComparison.OrdinalIgnoreCase)) return;
+            codexSupportsUpdate = supported;
+            availableCodexUpdate = latest;
+            if (isManual) codexUpdateStatus = "";
+            if (supported && AppSettings.AutoUpdateCodex && attemptedCodexUpdate != latest)
+                await InstallCodexUpdateAsync(automatically: true);
+            if (availableCodexUpdate == latest) CodexUpdateAvailable?.Invoke(latest.Version.ToString());
+        }
+        catch
+        {
+            if (isManual) codexUpdateStatus = "Unable to check for Codex CLI updates right now.";
+        }
+        finally
+        {
+            isCheckingCodexUpdate = false;
+            NotifyCodexUpdateState();
+        }
+    }
+
+    public async Task InstallCodexUpdateAsync(bool automatically = false)
+    {
+        if (isInstallingCodexUpdate || isInstallingUpdate || !codexSupportsUpdate ||
+            availableCodexUpdate is not { } update || codexUpdatePath is not { } path) return;
+        isInstallingCodexUpdate = true;
+        codexUpdateStatus = "Updating Codex CLI…";
+        NotifyCodexUpdateState();
+        try
+        {
+            while (isRefreshing) await Task.Delay(100);
+            if (!string.Equals(path, CodexExecutable(), StringComparison.OrdinalIgnoreCase) ||
+                (automatically && !AppSettings.AutoUpdateCodex)) { codexUpdateStatus = ""; return; }
+            if (automatically) attemptedCodexUpdate = update;
+            if (await CodexCliUpdateService.InstalledVersionAsync(path) is { } current && current < update.Version)
+            {
+                if (!string.Equals(path, CodexExecutable(), StringComparison.OrdinalIgnoreCase) ||
+                    (automatically && !AppSettings.AutoUpdateCodex)) { codexUpdateStatus = ""; return; }
+                await CodexCliUpdateService.InstallAsync(path);
+            }
+            if (await CodexCliUpdateService.InstalledVersionAsync(path) is not { } installed || installed < update.Version)
+                throw new InvalidOperationException("The installation did not report the new version.");
+            installedCodexVersion = installed;
+            availableCodexUpdate = null;
+            codexUpdateStatus = $"Codex CLI {installed} is installed.";
+        }
+        catch
+        {
+            codexUpdateStatus = "Couldn’t update Codex CLI. Try again or use the update instructions.";
+        }
+        finally
+        {
+            isInstallingCodexUpdate = false;
+            NotifyCodexUpdateState();
+            _ = RefreshInBackgroundAsync();
+        }
+    }
+
     private void NotifyUpdateState()
     {
-        foreach (var name in new[] { nameof(CanInstallUpdate), nameof(InstallUpdateVisibility), nameof(UpdateProgressVisibility), nameof(UpdateInstallError), nameof(UpdateInstallErrorVisibility), nameof(CanCheckForUpdates), nameof(UpdateReleaseTitle), nameof(IsCheckingForUpdates), nameof(UpdateCheckAccessibilityStatus) })
+        foreach (var name in new[] { nameof(CanInstallUpdate), nameof(InstallUpdateVisibility), nameof(UpdateProgressVisibility), nameof(UpdateInstallError), nameof(UpdateInstallErrorVisibility), nameof(CanCheckForUpdates), nameof(UpdateReleaseTitle), nameof(IsCheckingForUpdates), nameof(UpdateCheckAccessibilityStatus), nameof(CanCheckCodexUpdate), nameof(CanInstallCodexUpdate) })
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
@@ -236,17 +376,22 @@ public sealed class UsageViewModel : INotifyPropertyChanged
 
     private async Task RefreshAsync(bool showErrors)
     {
-        if (isRefreshing) return;
+        if (isRefreshing || isInstallingCodexUpdate) return;
 
         isRefreshing = true;
+        NotifyDashboardFreshness();
         if (showErrors)
         {
             RefreshStatus = "Refreshing…";
         }
         try
         {
-            ApplySnapshot(await fetchSnapshot());
-            lastSuccessfulRefresh = DateTimeOffset.Now;
+            var snapshot = await fetchSnapshot();
+            var refreshedAt = DateTimeOffset.Now;
+            localActivity = await Task.Run(LocalCodexActivity.ReadToday);
+            lastSnapshot = snapshot;
+            ApplySnapshot(snapshot);
+            lastSuccessfulRefresh = refreshedAt;
             lastRefreshFailed = false;
             ErrorMessage = "";
         }
@@ -268,13 +413,17 @@ public sealed class UsageViewModel : INotifyPropertyChanged
         }
     }
 
+    internal void ApplyTimeFormat()
+    {
+        if (lastSnapshot is { } snapshot) ApplySnapshot(snapshot);
+    }
+
     private void ApplySnapshot(UsageSnapshot snapshot)
     {
         var limits = snapshot.CodexRateLimits;
         creditsMayBeUsed = CreditUseIndicator.MayUseCredits(snapshot.OrdinaryUsageAllowed,
             limits.Credits?.HasCredits == true, limits.Credits?.Unlimited == true, limits.Credits?.Balance);
         WeeklyRemaining = Remaining(limits.WeeklyWindow);
-        WeeklyReset = ResetDetail(limits.WeeklyWindow?.ResetsAt, fullDate: true);
         var count = snapshot.RateLimitResetCredits?.AvailableCount ?? 0;
         var hasResets = count > 0;
         ResetVisibility = hasResets ? Visibility.Visible : Visibility.Collapsed;
@@ -282,7 +431,6 @@ public sealed class UsageViewModel : INotifyPropertyChanged
         ResetExpiration = hasResets && snapshot.RateLimitResetCredits?.NextExpiration is long expiration
             ? $"Expires {FullDateTime(expiration)}"
             : "";
-        ResetExpirationVisibility = string.IsNullOrEmpty(ResetExpiration) ? Visibility.Collapsed : Visibility.Visible;
 
         CreditBalance = limits.Credits is { Unlimited: true } ? "Unlimited"
             : limits.Credits is { HasCredits: true, Balance: { } balance }
@@ -307,20 +455,10 @@ public sealed class UsageViewModel : INotifyPropertyChanged
         }
         AdditionalLimitsVisibility = AdditionalLimits.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-        TokenUsage.Clear();
-        if (snapshot.AccountUsage is { } accountUsage)
-        {
-            TokenUsage.Add(new UsageDetail("Today", TokenCount(snapshot.TodayTokens)));
-            TokenUsage.Add(new UsageDetail("Lifetime", TokenCount(accountUsage.Summary.LifetimeTokens)));
-            if (accountUsage.Summary.CurrentStreakDays is long streak)
-            {
-                TokenUsage.Add(new UsageDetail("Current streak", $"{streak} days"));
-            }
-        }
-        TokenUsageVisibility = TokenUsage.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ApplyDashboardSnapshot();
     }
 
-    private static string Remaining(RateLimitWindow? window) => window is null ? "—" : $"{Math.Clamp(100 - window.UsedPercent, 0, 100)}%";
+    private static string Remaining(RateLimitWindow? window) => window is null ? "—" : $"{DashboardUsage.Remaining(window.UsedPercent)}%";
 
     private static string ResetDetail(long? timestamp, bool fullDate)
     {
@@ -334,24 +472,14 @@ public sealed class UsageViewModel : INotifyPropertyChanged
         var reset = DateTimeOffset.FromUnixTimeSeconds(timestamp.Value).ToLocalTime();
         var interval = reset - DateTimeOffset.Now;
         return !fullDate && (reset.Date == DateTimeOffset.Now.Date || (interval >= TimeSpan.Zero && interval < TimeSpan.FromDays(1)))
-            ? reset.ToString("t")
-            : reset.ToString("MMM d, yyyy, h:mm tt");
+            ? reset.ToString(TimePattern)
+            : FullDateTime(timestamp.Value);
     }
+
+    private static string TimePattern => AppSettings.Uses24HourTime ? "HH:mm" : "h:mm tt";
 
     private static string FullDateTime(long timestamp) =>
-        DateTimeOffset.FromUnixTimeSeconds(timestamp).ToLocalTime().ToString("MMM d, yyyy, h:mm tt");
-
-    private static string TokenCount(long? value)
-    {
-        if (value is null) return "—";
-        return Math.Abs(value.Value) switch
-        {
-            >= 1_000_000_000 => $"{value.Value / 1_000_000_000d:0.#}B",
-            >= 1_000_000 => $"{value.Value / 1_000_000d:0.#}M",
-            >= 1_000 => $"{value.Value / 1_000d:0.#}K",
-            _ => value.Value.ToString("N0")
-        };
-    }
+        DateTimeOffset.FromUnixTimeSeconds(timestamp).ToLocalTime().ToString($"MMM d, yyyy, {TimePattern}");
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
     {
@@ -374,4 +502,3 @@ public sealed record LimitDisplay(
     string WeeklyReset,
     string WeeklyRemaining,
     Visibility WeeklyVisibility);
-public sealed record UsageDetail(string Title, string Value);

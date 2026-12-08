@@ -1,8 +1,52 @@
 import XCTest
 import ServiceManagement
+import SwiftUI
 @testable import CodexUsage
 
 final class UpdateCheckServiceTests: XCTestCase {
+    func testCodexCLIRejectsPrereleaseAndMalformedVersion() throws {
+        let stable = Data(#"{"tag_name":"rust-v0.174.0","draft":false,"prerelease":false}"#.utf8)
+        XCTAssertEqual(try CodexCLIUpdateService.release(from: stable)?.version.description, "0.174.0")
+        let prerelease = Data(#"{"tag_name":"rust-v0.175.0-alpha.1","draft":false,"prerelease":true}"#.utf8)
+        XCTAssertNil(try CodexCLIUpdateService.release(from: prerelease))
+        let malformed = Data(#"{"tag_name":"rust-v+0.175.0","draft":false,"prerelease":false}"#.utf8)
+        XCTAssertThrowsError(try CodexCLIUpdateService.release(from: malformed))
+        XCTAssertEqual(CodexCLIUpdateService.versionText(from: "codex-cli 0.174.0\n"), "0.174.0")
+        let bundledVersion = CodexCLIUpdateService.versionText(from: "codex-cli 0.174.0-alpha.17\n")
+        XCTAssertEqual(bundledVersion, "0.174.0-alpha.17")
+        XCTAssertNil(bundledVersion.flatMap(SemanticVersion.init))
+        XCTAssertNil(CodexCLIUpdateService.versionText(from: "codex-cli 0.174.0\nunexpected output"))
+        XCTAssertTrue(CodexCLIUpdateService.isBundled("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"))
+        XCTAssertTrue(CodexCLIUpdateService.isBundled("/Applications/Codex.app/Contents/Resources/codex"))
+        XCTAssertFalse(CodexCLIUpdateService.isBundled("/opt/homebrew/bin/codex"))
+    }
+
+    func testOfficialUpdateCommandTargetsSelectedStandaloneCLI() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cli = directory.appendingPathComponent("codex")
+        let fixture = """
+        #!/bin/sh
+        case "$*" in
+          --version)
+            if [ -f "${0%/*}/updated" ]; then echo "codex-cli 0.174.0"; else echo "codex-cli 0.173.0"; fi ;;
+          'update --help') echo "Usage: codex update [OPTIONS]" ;;
+          update) /usr/bin/touch "${0%/*}/updated" ;;
+          *) exit 1 ;;
+        esac
+        """
+        try fixture.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let installedBefore = try await CodexCLIUpdateService.installedVersion(at: cli.path)
+        let supported = await CodexCLIUpdateService.supportsUpdate(at: cli.path)
+        XCTAssertEqual(installedBefore?.description, "0.173.0")
+        XCTAssertTrue(supported)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("updated").path))
+        try await CodexCLIUpdateService.install(at: cli.path)
+        let installedAfter = try await CodexCLIUpdateService.installedVersion(at: cli.path)
+        XCTAssertEqual(installedAfter?.description, "0.174.0")
+    }
     func testFindsNewerGitHubRelease() throws {
         let data = Data(
             #"{"tag_name":"v1.0.19","html_url":"https://github.com/asetho/ChatGPT-Usage/releases/tag/v1.0.19"}"#.utf8
@@ -139,6 +183,47 @@ final class UsageStoreTests: XCTestCase {
 
 @MainActor
 final class AppSettingsTests: XCTestCase {
+    func testDashboardAccentPersistsAndCanReset() async {
+        let defaults = InMemoryDefaults()
+        let login = FakeLoginItem()
+        let settings = AppSettings(defaults: defaults, loginItem: login)
+        XCTAssertEqual(settings.dashboardAccentColor, .usageAccent)
+
+        settings.setDashboardAccentColor(Color(.sRGB, red: 0.65, green: 0.3, blue: 0.8))
+        let reloaded = AppSettings(defaults: defaults, loginItem: login)
+        XCTAssertEqual(reloaded.dashboardAccentColor, settings.dashboardAccentColor)
+        XCTAssertNotEqual(reloaded.dashboardAccentColor, .usageAccent)
+
+        reloaded.resetDashboardAccentColor()
+        XCTAssertEqual(reloaded.dashboardAccentColor, .usageAccent)
+        XCTAssertEqual(AppSettings(defaults: defaults, loginItem: login).dashboardAccentColor, .usageAccent)
+    }
+
+    func testAutomaticUpdatesAreIndependentOptInsAndTimeFormatPersists() async {
+        let defaults = InMemoryDefaults()
+        let login = FakeLoginItem()
+        let settings = AppSettings(defaults: defaults, loginItem: login)
+        XCTAssertFalse(settings.autoUpdateCodex)
+        XCTAssertFalse(settings.autoUpdateApp)
+        XCTAssertFalse(settings.showsWeeklyUsageUsed)
+        XCTAssertFalse(settings.claimAutomaticAppUpdate(version: "1.0.39"))
+        settings.autoUpdateCodex = true
+        settings.uses24HourTime = true
+        settings.showsWeeklyUsageUsed = true
+        let reloaded = AppSettings(defaults: defaults, loginItem: login)
+        XCTAssertTrue(reloaded.autoUpdateCodex)
+        XCTAssertFalse(reloaded.autoUpdateApp)
+        XCTAssertTrue(reloaded.uses24HourTime)
+        XCTAssertTrue(reloaded.showsWeeklyUsageUsed)
+        reloaded.autoUpdateCodex = false
+        reloaded.autoUpdateApp = true
+        let again = AppSettings(defaults: defaults, loginItem: login)
+        XCTAssertFalse(again.autoUpdateCodex)
+        XCTAssertTrue(again.autoUpdateApp)
+        XCTAssertTrue(again.claimAutomaticAppUpdate(version: "1.0.39"))
+        XCTAssertFalse(AppSettings(defaults: defaults, loginItem: login).claimAutomaticAppUpdate(version: "1.0.39"))
+        XCTAssertTrue(again.claimAutomaticAppUpdate(version: "1.0.40"))
+    }
     func testDetectsCodexOnPathAndRejectsDirectories() async throws {
         let directory = try makeDirectory()
         let executable = try makeExecutable(at: directory.appendingPathComponent("codex"))
@@ -237,12 +322,40 @@ private final class FakeLoginItem: LoginItemManaging {
 
 private final class InMemoryDefaults: UserDefaults {
     private var values: [String: Any] = [:]
+    override func object(forKey key: String) -> Any? { values[key] }
     override func string(forKey key: String) -> String? { values[key] as? String }
+    override func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
+    override func set(_ value: Bool, forKey key: String) { values[key] = value }
     override func set(_ value: Any?, forKey key: String) { values[key] = value }
     override func removeObject(forKey key: String) { values.removeValue(forKey: key) }
 }
 
 final class UsageModelsTests: XCTestCase {
+    func testWeeklyPaceAndThursdayLabel() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-06T12:00:00Z"))
+        let reset = now.addingTimeInterval(4 * 86_400)
+        let window = RateLimitWindow(usedPercent: 60, windowDurationMins: 10_080,
+                                     resetsAt: Int64(reset.timeIntervalSince1970))
+        let pace = try XCTUnwrap(WeeklyUsagePace(window: window, fetchedAt: now))
+        XCTAssertEqual(pace.pointsAhead, 17)
+        XCTAssertEqual(pace.projectedExhaustion, now.addingTimeInterval(2 * 86_400))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        XCTAssertEqual(UsageFormatters.resetDay(reset, calendar: calendar), "thur")
+        XCTAssertEqual(UsageFormatters.resetDay(now, calendar: calendar), "sun")
+    }
+
+    func testLocalActivityCountsOnlyNewTokenReportsAndPricesCachedInput() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-05T12:00:00Z"))
+        let context = #"{"timestamp":"2026-12-05T11:00:00Z","type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#
+        let tokens = #"{"timestamp":"2026-12-05T11:10:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120},"last_token_usage":{"total_tokens":120,"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}}}"#
+        var activity = LocalCodexActivity()
+        activity.ingest(Data([context, tokens, tokens].joined(separator: "\n").utf8),
+                        from: now.addingTimeInterval(-3600), through: now)
+        XCTAssertEqual(activity.requests, 1)
+        XCTAssertEqual(activity.models, [.init(name: "gpt-6.2-sol", tokens: 120)])
+        XCTAssertEqual(try XCTUnwrap(activity.estimatedCost), 0.000305, accuracy: 0.0000001)
+    }
     func testUpdateAgeLabelsStayCompact() {
         let now = Date()
         XCTAssertEqual(UsageFormatters.updateAgeLabel(now, now: now), "just now")

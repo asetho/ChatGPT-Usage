@@ -234,6 +234,8 @@ internal sealed class RateLimitSnapshot
 {
     public string? LimitId { get; init; }
     public string? LimitName { get; init; }
+    public string? PlanType { get; init; }
+    public string? RateLimitReachedType { get; init; }
     public RateLimitWindow? Primary { get; init; }
     public RateLimitWindow? Secondary { get; init; }
     public CreditsSnapshot? Credits { get; init; }

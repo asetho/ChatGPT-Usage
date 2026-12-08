@@ -159,6 +159,14 @@ struct CodexUsageSnapshot: Equatable {
 }
 
 enum UsageFormatters {
+    static let timeFormatKey = "uses24HourTime"
+
+    static func uses24HourTime(defaults: UserDefaults = .standard) -> Bool {
+        if let saved = defaults.object(forKey: timeFormatKey) as? Bool { return saved }
+        let format = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current)
+        return format?.contains("a") == false
+    }
+
     static func updateAgeLabel(_ fetchedAt: Date, now: Date = Date()) -> String {
         let age = max(0, now.timeIntervalSince(fetchedAt))
         if age < 60 { return "just now" }
@@ -175,11 +183,28 @@ enum UsageFormatters {
         return formatter
     }()
 
-    static let shortTime: DateFormatter = {
+    static var shortTime: DateFormatter { uses24HourTime() ? time24 : time12 }
+
+    private static let time12 = timeFormatter("h:mm a")
+    private static let time24 = timeFormatter("HH:mm")
+    private static let dateTime12 = timeFormatter("yMMMd hmma", includesDate: true)
+    private static let dateTime24 = timeFormatter("yMMMd HHmm", includesDate: true)
+
+    private static func timeFormatter(_ format: String, includesDate: Bool = false) -> DateFormatter {
         let formatter = DateFormatter()
-        formatter.timeStyle = .short
+        if includesDate { formatter.setLocalizedDateFormatFromTemplate(format) }
+        else { formatter.dateFormat = format }
         return formatter
-    }()
+    }
+
+    static func resetDay(_ date: Date, calendar: Calendar = .current) -> String {
+        let days = ["sun", "mon", "tue", "wed", "thur", "fri", "sat"]
+        return days[calendar.component(.weekday, from: date) - 1]
+    }
+
+    static func clockTime(_ date: Date, uses24HourTime: Bool) -> String {
+        (uses24HourTime ? time24 : time12).string(from: date)
+    }
 
     static let shortDate: DateFormatter = {
         let formatter = DateFormatter()
@@ -188,13 +213,7 @@ enum UsageFormatters {
         return formatter
     }()
 
-    static let fullDateTime: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = .current
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter
-    }()
+    static var fullDateTime: DateFormatter { uses24HourTime() ? dateTime24 : dateTime12 }
 
     static let compactNumber: NumberFormatter = {
         let formatter = NumberFormatter()

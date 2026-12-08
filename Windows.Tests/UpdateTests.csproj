@@ -9,6 +9,9 @@
     <Compile Include="../Windows/CreditBalanceFormatter.cs" Link="CreditBalanceFormatter.cs" />
     <Compile Include="../Windows/CreditUseIndicator.cs" Link="CreditUseIndicator.cs" />
     <Compile Include="../Windows/UpdateCheckService.cs" Link="UpdateCheckService.cs" />
+    <Compile Include="../Windows/CodexCliUpdateService.cs" Link="CodexCliUpdateService.cs" />
+    <Compile Include="../Windows/DashboardUsage.cs" Link="DashboardUsage.cs" />
+    <Compile Include="../Windows/LocalCodexActivity.cs" Link="LocalCodexActivity.cs" />
     <Compile Include="../Windows/UpdateInstaller.cs" Link="UpdateInstaller.cs" />
   </ItemGroup>
 </Project>
