@@ -1,11 +1,12 @@
 #define MyAppName "ChatGPT Usage"
+#define MyAppId "{85D35CB7-34B0-4D09-9E6F-8E4AE03AFAFA}"
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
 #define MyAppExeName "ChatGPTUsage.Windows.exe"
 
 [Setup]
-AppId={{85D35CB7-34B0-4D09-9E6F-8E4AE03AFAFA}
+AppId={{#MyAppId}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
@@ -47,6 +48,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: no
 [Code]
 var
   CodexInstallPage: TInputOptionWizardPage;
+  IsUpgrade: Boolean;
 
 const
   CodexInstallScript =
@@ -83,8 +85,16 @@ end;
 
 function ShouldEnableStartup: Boolean;
 begin
-  Result := (not IsCompanionUpdate) or RegValueExists(HKCU,
-    'Software\Microsoft\Windows\CurrentVersion\Run', 'ChatGPT Usage');
+  Result := (not IsUpgrade) or RegValueExists(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Run', '{#MyAppName}');
+end;
+
+function InitializeSetup: Boolean;
+begin
+  { Check before Setup records this installation in the registry. }
+  IsUpgrade := IsCompanionUpdate or RegKeyExists(HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#MyAppId}_is1');
+  Result := True;
 end;
 
 procedure InitializeWizard;
