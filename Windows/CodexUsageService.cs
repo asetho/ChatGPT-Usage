@@ -13,9 +13,14 @@ internal static class CodexUsageService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    internal static Task SignInAsync(string executable) =>
+        CodexCliCommand.RunAsync(executable, "login", captureOutput: false,
+            limit: TimeSpan.FromMinutes(5), workingDirectory: Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
     public static async Task<UsageSnapshot> FetchAsync(
         CancellationToken cancellationToken = default,
-        TimeSpan? optionalUsageTimeout = null)
+        TimeSpan? optionalUsageTimeout = null,
+        Action<UsageSnapshot>? onQuota = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
@@ -72,6 +77,7 @@ internal static class CodexUsageService
             RateLimitsResponse? rateLimits = null;
             AccountUsageResponse? accountUsage = null;
             var usageFinished = false;
+            string? quotaError = null;
             while (true)
             {
                 string? line;
@@ -79,7 +85,8 @@ internal static class CodexUsageService
                 {
                     line = await process.StandardOutput.ReadLineAsync(readTimeout.Token);
                 }
-                catch (OperationCanceledException) when (rateLimits is not null && !cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when ((rateLimits is not null || quotaError is not null)
+                    && !cancellationToken.IsCancellationRequested)
                 {
                     // Keep valid quota data even if optional token statistics never arrive.
                     break;
@@ -89,6 +96,16 @@ internal static class CodexUsageService
                 var root = document.RootElement;
                 if (!root.TryGetProperty("id", out var idElement) || !idElement.TryGetInt32(out var id)) continue;
 
+                if (quotaError is not null)
+                {
+                    if (id != 5) continue;
+                    if (root.TryGetProperty("result", out var account) && account.ValueKind == JsonValueKind.Object &&
+                        account.TryGetProperty("requiresOpenaiAuth", out var requiresAuth) && requiresAuth.ValueKind == JsonValueKind.True &&
+                        account.TryGetProperty("account", out var identity) && identity.ValueKind == JsonValueKind.Null)
+                        throw new CodexSignInRequiredException();
+                    break;
+                }
+
                 if (root.TryGetProperty("error", out var errorElement))
                 {
                     if (id == 4)
@@ -97,9 +114,15 @@ internal static class CodexUsageService
                         if (rateLimits is not null) break;
                         continue;
                     }
-                    throw new InvalidOperationException(errorElement.TryGetProperty("message", out var message)
+                    var detail = errorElement.TryGetProperty("message", out var message)
                         ? message.GetString() ?? "Codex could not read usage data."
-                        : "Codex could not read usage data.");
+                        : "Codex could not read usage data.";
+                    if (id != 3) throw new InvalidOperationException(detail);
+                    // Keep unrelated quota errors separate from a confirmed signed-out account.
+                    quotaError = detail;
+                    await WriteAsync(process.StandardInput, new { id = 5, method = "account/read", @params = new { refreshToken = false } });
+                    usageTimeout.CancelAfter(optionalUsageTimeout ?? TimeSpan.FromSeconds(2));
+                    continue;
                 }
 
                 if (!root.TryGetProperty("result", out var result)) continue;
@@ -112,6 +135,7 @@ internal static class CodexUsageService
                 else if (id == 3)
                 {
                     rateLimits = JsonSerializer.Deserialize<RateLimitsResponse>(result.GetRawText(), JsonOptions);
+                    if (rateLimits is not null && !usageFinished) onQuota?.Invoke(MakeSnapshot(rateLimits, accountUsage));
                     usageTimeout.CancelAfter(optionalUsageTimeout ?? TimeSpan.FromSeconds(2));
                 }
                 else if (id == 4)
@@ -130,22 +154,13 @@ internal static class CodexUsageService
                 if (rateLimits is not null && usageFinished) break;
             }
 
+            if (quotaError is not null) throw new InvalidOperationException(quotaError);
             if (rateLimits is null)
             {
                 throw new InvalidOperationException("Codex returned usage data in an unexpected format.");
             }
 
-            var limitsById = rateLimits.RateLimitsByLimitId ?? new Dictionary<string, RateLimitSnapshot>();
-            if (limitsById.Count == 0)
-            {
-                limitsById[rateLimits.RateLimits.LimitId ?? "codex"] = rateLimits.RateLimits;
-            }
-            foreach (var (limitId, limit) in limitsById)
-            {
-                limit.FallbackLimitId = limitId;
-            }
-            return new UsageSnapshot(rateLimits.RateLimits, limitsById, rateLimits.RateLimitResetCredits,
-                accountUsage, rateLimits.OrdinaryUsageAllowed);
+            return MakeSnapshot(rateLimits, accountUsage);
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -156,6 +171,15 @@ internal static class CodexUsageService
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             _ = await standardError;
         }
+    }
+
+    private static UsageSnapshot MakeSnapshot(RateLimitsResponse response, AccountUsageResponse? accountUsage)
+    {
+        var limitsById = response.RateLimitsByLimitId;
+        if (limitsById is null || limitsById.Count == 0)
+            limitsById = new() { [response.RateLimits.LimitId ?? "codex"] = response.RateLimits };
+        return new UsageSnapshot(response.RateLimits, limitsById, response.RateLimitResetCredits,
+            accountUsage, response.OrdinaryUsageAllowed).RestoreLimitIds();
     }
 
     private static async Task WriteAsync(StreamWriter writer, object message)
@@ -196,13 +220,18 @@ internal static class CodexUsageService
                 .FirstOrDefault(File.Exists);
             if (packagedCodex is not null) return packagedCodex;
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException)
         {
             // Fall back to a Codex CLI installed on PATH.
         }
 
         return configured ?? "codex.exe";
     }
+}
+
+internal sealed class CodexSignInRequiredException()
+    : InvalidOperationException("Sign in with ChatGPT in Settings to see your usage.")
+{
 }
 
 internal sealed class RateLimitsResponse
@@ -218,7 +247,7 @@ internal sealed class RateLimitResetCreditsSummary
     public long AvailableCount { get; init; }
     public List<RateLimitResetCredit>? Credits { get; init; }
     public long? NextExpiration => Credits?
-        .Where(credit => credit.Status == "available" && credit.ExpiresAt.HasValue)
+        .Where(credit => credit is { Status: "available", ExpiresAt: not null })
         .Select(credit => credit.ExpiresAt)
         .Min();
 }
@@ -272,7 +301,6 @@ internal sealed class RateLimitWindow
 internal sealed class AccountUsageResponse
 {
     public AccountTokenUsageSummary Summary { get; init; } = new();
-    public List<AccountTokenUsageDailyBucket>? DailyUsageBuckets { get; init; }
 }
 
 internal sealed class AccountTokenUsageSummary
@@ -281,27 +309,24 @@ internal sealed class AccountTokenUsageSummary
     public long? LifetimeTokens { get; init; }
 }
 
-internal sealed class AccountTokenUsageDailyBucket
+internal sealed record UsageSnapshot(
+    RateLimitSnapshot DefaultRateLimits,
+    Dictionary<string, RateLimitSnapshot> RateLimitsById,
+    RateLimitResetCreditsSummary? RateLimitResetCredits,
+    AccountUsageResponse? AccountUsage,
+    bool? OrdinaryUsageAllowed)
 {
-    public string StartDate { get; init; } = "";
-    public long? Tokens { get; init; }
-}
-
-internal sealed class UsageSnapshot(
-    RateLimitSnapshot defaultRateLimits,
-    Dictionary<string, RateLimitSnapshot> rateLimitsById,
-    RateLimitResetCreditsSummary? rateLimitResetCredits,
-    AccountUsageResponse? accountUsage,
-    bool? ordinaryUsageAllowed)
-{
-    public RateLimitSnapshot CodexRateLimits => rateLimitsById.GetValueOrDefault("codex") ?? defaultRateLimits;
-    public RateLimitResetCreditsSummary? RateLimitResetCredits => rateLimitResetCredits;
-    public AccountUsageResponse? AccountUsage => accountUsage;
-    public bool? OrdinaryUsageAllowed => ordinaryUsageAllowed;
-    public IEnumerable<RateLimitSnapshot> AdditionalRateLimits => rateLimitsById
+    [JsonIgnore]
+    public RateLimitSnapshot CodexRateLimits => RateLimitsById.GetValueOrDefault("codex") ?? DefaultRateLimits;
+    [JsonIgnore]
+    public IEnumerable<RateLimitSnapshot> AdditionalRateLimits => RateLimitsById
         .Where(pair => pair.Key != "codex")
         .Select(pair => pair.Value)
         .OrderBy(limit => limit.DisplayName, StringComparer.CurrentCultureIgnoreCase);
-    public long? TodayTokens => accountUsage?.DailyUsageBuckets?
-        .FirstOrDefault(bucket => bucket.StartDate == DateTime.Now.ToString("yyyy-MM-dd"))?.Tokens;
+
+    internal UsageSnapshot RestoreLimitIds()
+    {
+        foreach (var (id, limit) in RateLimitsById) limit.FallbackLimitId = id;
+        return this;
+    }
 }

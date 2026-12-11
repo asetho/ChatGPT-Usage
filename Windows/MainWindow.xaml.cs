@@ -18,7 +18,7 @@ public partial class MainWindow : Window
     private bool canClose;
     private bool popupFitQueued;
     private bool isFittingPopup;
-    private bool isShowingSettings;
+    private SettingsWindow? settingsWindow;
 
     public MainWindow(UsageViewModel usage)
     {
@@ -66,14 +66,14 @@ public partial class MainWindow : Window
     private void Window_Deactivated(object sender, EventArgs e)
     {
         // The notification area can briefly take focus back after opening the popup.
-        if (isShowingSettings || IsNotificationInputUnchanged()) return;
+        if (IsNotificationInputUnchanged()) return;
         ClearNotificationActivation();
         Hide();
     }
 
     private void FinishNotificationActivation(object? sender, EventArgs e)
     {
-        var shouldReactivate = IsVisible && !IsActive && !isShowingSettings && IsNotificationInputUnchanged();
+        var shouldReactivate = IsVisible && !IsActive && IsNotificationInputUnchanged();
         ClearNotificationActivation();
         if (shouldReactivate) Activate();
     }
@@ -212,18 +212,20 @@ public partial class MainWindow : Window
 
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
-        var settings = new SettingsWindow((UsageViewModel)DataContext) { Owner = this };
-        isShowingSettings = true;
-        try
+        ClearNotificationActivation();
+        Hide();
+
+        if (settingsWindow is { } existing)
         {
-            Opacity = 0;
-            settings.ShowDialog();
+            if (existing.WindowState == WindowState.Minimized) existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
         }
-        finally
-        {
-            Opacity = 1;
-            isShowingSettings = false;
-        }
+
+        var settings = new SettingsWindow((UsageViewModel)DataContext);
+        settings.Closed += (_, _) => settingsWindow = null;
+        settingsWindow = settings;
+        settings.Show();
     }
 
     private void Quit_Click(object sender, RoutedEventArgs e) => ((App)System.Windows.Application.Current).ExitApplication();

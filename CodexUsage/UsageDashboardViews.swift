@@ -200,68 +200,66 @@ private struct SegmentedUsageBar: View {
 
 struct UsageActivityView: View {
     @Environment(\.dashboardStyle) private var style
-    let snapshot: CodexUsageSnapshot
-    let localActivity: LocalCodexActivity?
+    let history: LocalCodexHistory?
+    let isLoading: Bool
+    var savedAt: Date? = nil
 
-    private struct Day: Identifiable {
-        let date: Date
-        let tokens: Int64?
-        var id: Date { date }
-    }
-
-    private var recentDays: [Day] {
-        guard let buckets = snapshot.accountUsage?.dailyUsageBuckets, !buckets.isEmpty else { return [] }
-        let totals = Dictionary(buckets.filter { $0.tokens >= 0 }.map { ($0.startDate, $0.tokens) },
-                                uniquingKeysWith: { first, _ in first })
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        return (0..<7).reversed().compactMap { offset in
-            guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
-            return Day(date: date, tokens: totals[UsageFormatters.isoDay.string(from: date)])
-        }
+    private var sourceText: String? {
+        if let savedAt { return "Saved · updated \(UsageFormatters.updateAgeLabel(savedAt))" }
+        if isLoading { return "Reading local Codex logs…" }
+        guard let history else { return "No local Codex activity" }
+        return history.isPartial ? "Partial local activity" : nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: style.sectionGap) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    dashboardHeading("today", size: style.heading)
+                    let date = history?.days.last?.date ?? Date()
+                    dashboardHeading(Calendar.current.isDateInToday(date) ? "today" : "activity", size: style.heading)
                     Spacer()
-                    let now = Date()
-                    Text("\(UsageFormatters.resetDay(now)), \(UsageFormatters.shortDate.string(from: now).lowercased())")
+                    Text("\(UsageFormatters.resetDay(date)), \(UsageFormatters.shortDate.string(from: date).lowercased())")
+                        .font(.system(size: style.resetTiming))
+                        .foregroundStyle(.secondary)
+                }
+                if let sourceText {
+                    Text(sourceText)
                         .font(.system(size: style.resetTiming))
                         .foregroundStyle(.secondary)
                 }
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                     GridRow {
-                        DashboardMetric(title: "tokens", value: UsageFormatters.tokenCount(snapshot.todayTokens))
-                            .help("Account tokens reported today")
-                        DashboardMetric(title: localActivity?.isPartial == true ? "recent requests" : "requests",
-                                        value: localActivity?.requests.formatted() ?? "—")
+                        DashboardMetric(title: "tokens", value: UsageFormatters.tokenCount(history?.today?.tokens))
+                            .help("Tokens recorded in local Codex logs today")
+                        DashboardMetric(title: history?.isPartial == true ? "recent requests" : "requests",
+                                        value: history?.today?.requests.formatted() ?? "—")
                             .help("Requests recorded locally")
                     }
                     GridRow {
-                        DashboardMetric(title: "cost",
-                                        value: localActivity?.estimatedCost.map { $0.formatted(.currency(code: "USD")) } ?? "—")
+                        DashboardMetric(title: "est. cost",
+                                        value: estimatedCost)
                             .help("Estimated Standard API token cost for supported models in local logs. Your actual billed amount is unavailable here.")
-                        DashboardMetric(title: "model", value: localActivity?.newestModel ?? "—")
+                        DashboardMetric(title: "model", value: history?.today?.newestModel ?? "—")
                             .help("Last model recorded locally")
                     }
                 }
             }
 
-            if let activity = localActivity {
-                let models = activity.models
-                if !models.isEmpty {
-                    modelSection(models, isPartial: activity.isPartial)
+            if let history {
+                if let models = history.today?.models, !models.isEmpty {
+                    modelSection(models, isPartial: history.isPartial, date: history.days.last?.date ?? Date())
                 }
+                sevenDayChart(history.days)
             }
-
-            if !recentDays.isEmpty { sevenDayChart(recentDays) }
         }
     }
 
-    private func modelSection(_ models: [LocalCodexActivity.Model], isPartial: Bool) -> some View {
+    private var estimatedCost: String {
+        guard history?.isPartial == false, let estimate = history?.today?.estimatedCost else { return "—" }
+        return estimate.formatted(.currency(code: "USD"))
+    }
+
+    private func modelSection(_ models: [LocalCodexActivity.Model], isPartial: Bool, date: Date) -> some View {
         let total = models.reduce(0.0) { $0 + Double($1.tokens) }
         let shares = models.map { total > 0 ? Double($0.tokens) / total : 0 }
         let colors = models.indices.map { style.accent.opacity(0.30 + 0.70 * pow(0.5, Double($0))) }
@@ -270,7 +268,8 @@ struct UsageActivityView: View {
             HStack {
                 dashboardHeading("models", size: style.heading)
                 Spacer()
-                Text(isPartial ? "Recent activity" : "today")
+                Text(isPartial ? "Recent activity" : Calendar.current.isDateInToday(date) ? "today"
+                    : UsageFormatters.shortDate.string(from: date).lowercased())
                     .font(.system(size: style.resetTiming))
                     .foregroundStyle(.secondary)
             }
@@ -319,9 +318,10 @@ struct UsageActivityView: View {
         return result
     }
 
-    private func sevenDayChart(_ days: [Day]) -> some View {
+    private func sevenDayChart(_ days: [LocalCodexHistory.Day]) -> some View {
         let peak = max(1, days.compactMap(\.tokens).max() ?? 0)
-        let total = days.compactMap(\.tokens).reduce(Int64(0)) { sum, tokens in
+        let known = days.compactMap(\.tokens)
+        let total = known.reduce(Int64(0)) { sum, tokens in
             let (next, overflow) = sum.addingReportingOverflow(tokens)
             return overflow ? .max : next
         }
@@ -332,7 +332,7 @@ struct UsageActivityView: View {
                 let sum = Text("∑")
                     .font(.system(size: style.resetTiming * 0.8))
                     .baselineOffset(style.resetTiming * 0.12)
-                Text("\(sum) \(UsageFormatters.tokenCount(total)) tokens")
+                Text("\(sum) \(UsageFormatters.tokenCount(known.isEmpty ? nil : total)) tokens")
                     .font(.system(size: style.resetTiming).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -416,14 +416,14 @@ struct CodexCLISection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             let installed = store.installedCodexVersion ?? "—"
-            let latest = store.latestCodexRelease?.version.description ?? "—"
+            let latest = store.latestCodexRelease?.version.description ?? (store.isCheckingCodexUpdate ? "Checking…" : "—")
             if showsCheckButton {
                 DetailRow(title: "Installed", value: installed)
-                if !store.isCodexBundled { DetailRow(title: "Latest stable", value: latest) }
+                DetailRow(title: "Latest stable", value: latest)
             } else {
                 dashboardHeading("codex cli", size: style.heading)
                 DashboardMetric(title: "installed", value: installed)
-                if !store.isCodexBundled { DashboardMetric(title: "latest", value: latest) }
+                DashboardMetric(title: "latest", value: latest)
             }
 
             if let update = store.availableCodexUpdate {
@@ -443,7 +443,7 @@ struct CodexCLISection: View {
             if let status = store.codexUpdateStatus {
                 Text(status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if showsCheckButton, !store.isCodexBundled {
+            if showsCheckButton {
                 Button(store.isCheckingCodexUpdate ? "Checking…" : "Check for CLI Updates") {
                     store.checkCodexUpdatesManually()
                 }

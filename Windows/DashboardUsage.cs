@@ -19,6 +19,11 @@ internal static class DashboardUsage
 
     public static int Remaining(int usedPercent) => 100 - Math.Clamp(usedPercent, 0, 100);
 
+    public static DateTimeOffset? LocalResetTime(long? seconds) =>
+        seconds is long value && value >= DateTimeOffset.MinValue.ToUnixTimeSeconds() &&
+        value <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? DateTimeOffset.FromUnixTimeSeconds(value).ToLocalTime() : null;
+
     public static string DayLabel(DateTimeOffset date) => date.DayOfWeek == DayOfWeek.Thursday
         ? "thur"
         : date.ToString("ddd", Invariant).ToLowerInvariant();
@@ -71,12 +76,21 @@ internal static class DashboardUsage
         return slots;
     }
 
-    public static string TokenCount(long? value) => value switch
+    public static string TokenCount(long? value)
     {
-        null or < 0 => "—",
-        >= 1_000_000_000 => $"{value.Value / 1_000_000_000d:0.#}B",
-        >= 1_000_000 => $"{value.Value / 1_000_000d:0.#}M",
-        >= 1_000 => $"{value.Value / 1_000d:0.#}K",
-        _ => value.Value.ToString("N0"),
-    };
+        if (value is not >= 0) return "—";
+        if (value < 1_000) return value.Value.ToString("N0");
+
+        // Promote a value that would otherwise round to 1,000 of the smaller unit.
+        var (divisor, suffix) = value switch
+        {
+            >= 999_500_000 => (1_000_000_000, "B"),
+            >= 999_500 => (1_000_000, "M"),
+            _ => (1_000, "K"),
+        };
+        var scaled = (decimal)value.Value / divisor;
+        var roundingUnit = (decimal)Math.Pow(10, Math.Floor(Math.Log10((double)scaled)) - 2);
+        var rounded = Math.Round(scaled / roundingUnit, MidpointRounding.AwayFromZero) * roundingUnit;
+        return rounded.ToString("#,0.##") + suffix;
+    }
 }

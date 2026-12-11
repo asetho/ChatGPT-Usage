@@ -30,7 +30,7 @@ public partial class SettingsWindow : Window
 
     private void KeepWithinWorkArea()
     {
-        var handle = new WindowInteropHelper(Owner ?? this).Handle;
+        var handle = new WindowInteropHelper(this).Handle;
         var screen = Forms.Screen.FromHandle(handle);
         PopupPlacement.LimitSize(this, screen, ScreenMargin);
         PopupPlacement.Clamp(this, screen, ScreenMargin);
@@ -56,9 +56,12 @@ public partial class SettingsWindow : Window
         }
         catch { LoginError.Text = "Couldn’t read launch at login settings."; LoginError.Visibility = Visibility.Visible; }
         var selected = AppSettings.CodexExecutablePath;
-        CodexDetectionText.Text = selected is null ? "Automatic detection" : "Selected executable";
-        try { CodexPathText.Text = CodexUsageService.FindExecutable(); }
-        catch { CodexPathText.Text = "Codex was not found. Choose its executable."; }
+        CodexDetectionText.Text = selected is null ? "Detected automatically" : "Selected manually";
+        try { CodexPathText.Text = CodexCliUpdateService.ResolveExecutable(CodexUsageService.FindExecutable()) ?? ""; }
+        catch { CodexPathText.Text = string.Empty; }
+        var hasExecutable = !string.IsNullOrEmpty(CodexPathText.Text);
+        CodexMissingText.Visibility = hasExecutable ? Visibility.Collapsed : Visibility.Visible;
+        CodexPathText.Visibility = CodexDetectionText.Visibility = hasExecutable ? Visibility.Visible : Visibility.Collapsed;
         CodexPathText.ToolTip = CodexPathText.Text;
         AutomaticCodexButton.Visibility = selected is null ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -87,9 +90,11 @@ public partial class SettingsWindow : Window
     private async Task RefreshCodexSelectionAsync()
     {
         var usage = (UsageViewModel)DataContext;
-        await usage.RefreshAsync();
-        await usage.CheckCodexUpdatesAsync();
+        await usage.CodexExecutableDidChangeAsync();
     }
+
+    private async void SignInToCodex_Click(object sender, RoutedEventArgs e) =>
+        await ((UsageViewModel)DataContext).SignInToCodexAsync();
 
     private void SavePreference(Action save)
     {

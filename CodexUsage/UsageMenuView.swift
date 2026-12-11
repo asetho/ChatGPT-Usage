@@ -6,10 +6,9 @@ struct UsageMenuView: View {
     @ObservedObject var store: UsageStore
     var maximumHeight: CGFloat? = nil
     var width: CGFloat = 400
+    var onOpenSettings: () -> Void
     @ObservedObject private var settings = AppSettings.shared
-    @State private var isShowingSettings = false
     @State private var isAdditionalLimitsExpanded = false
-    @State private var localActivity: LocalCodexActivity?
     @State private var overviewHeight: CGFloat?
 
     private let usageDashboardURL = URL(string: "https://chatgpt.com/settings/usage?tab=overview")!
@@ -49,7 +48,6 @@ struct UsageMenuView: View {
         .preferredColorScheme(.dark)
         .fixedSize(horizontal: false, vertical: true)
         .onPreferenceChange(OverviewHeightKey.self) { overviewHeight = $0 }
-        .task(id: store.snapshot?.fetchedAt) { localActivity = await LocalCodexActivity.readToday() }
     }
 
     private var dashboardContent: some View {
@@ -96,6 +94,9 @@ struct UsageMenuView: View {
             } else {
                 unavailableContent
             }
+            if store.snapshot == nil, store.localHistory != nil {
+                localActivityContent
+            }
             if let update = store.availableUpdate {
                 Divider()
                 updateBanner(update)
@@ -141,7 +142,8 @@ struct UsageMenuView: View {
                             if store.isStale {
                                 LucideIcon("Warning", size: 12)
                             }
-                            Text("\(store.isStale ? "Stale · updated" : "Updated") \(UsageFormatters.updateAgeLabel(fetchedAt, now: context.date))")
+                            let prefix = store.showingSavedQuota ? "Saved · updated" : store.isStale ? "Stale · updated" : "Updated"
+                            Text("\(prefix) \(UsageFormatters.updateAgeLabel(fetchedAt, now: context.date))")
                         }
                         .font(.system(size: style.resetTiming))
                         .foregroundStyle(store.isStale ? .orange : .secondary)
@@ -158,18 +160,13 @@ struct UsageMenuView: View {
                     .controlSize(.small)
             }
 
-            Button {
-                isShowingSettings = true
-            } label: {
+            Button(action: onOpenSettings) {
                 LucideIcon("Settings", size: 18)
                     .frame(width: 18, height: 18)
             }
             .buttonStyle(.plain)
             .help("Settings")
             .accessibilityLabel("Settings")
-            .popover(isPresented: $isShowingSettings) {
-                UsageSettingsView(settings: settings, store: store)
-            }
         }
         .padding(.horizontal, horizontalInset)
         .padding(.top, style.headerTopPadding)
@@ -244,12 +241,7 @@ struct UsageMenuView: View {
                 .padding(.bottom, 7)
             }
 
-            if snapshot.accountUsage != nil || localActivity != nil {
-                Divider()
-                UsageActivityView(snapshot: snapshot, localActivity: localActivity)
-                    .padding(.horizontal, horizontalInset)
-                    .padding(.vertical, 12)
-            }
+            localActivityContent
 
             if !snapshot.additionalRateLimits.isEmpty {
                 Divider()
@@ -259,6 +251,16 @@ struct UsageMenuView: View {
                 .padding(.horizontal, horizontalInset)
                 .padding(.vertical, 11)
             }
+        }
+    }
+
+    private var localActivityContent: some View {
+        VStack(spacing: 0) {
+            Divider()
+            UsageActivityView(history: store.localHistory, isLoading: !store.hasLoadedLocalHistory,
+                              savedAt: store.savedHistoryAt)
+                .padding(.horizontal, horizontalInset)
+                .padding(.vertical, 12)
         }
     }
 
@@ -296,6 +298,7 @@ struct UsageMenuView: View {
                     if settings.chooseExecutable() { store.codexExecutableDidChange() }
                 }
             }
+            .disabled(store.isSigningInToCodex)
             if let error = settings.executableError {
                 Text(error).font(.caption).foregroundStyle(.orange)
             }
@@ -429,7 +432,8 @@ struct UsageMenuView: View {
 struct UsageSettingsView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var store: UsageStore
-    @Environment(\.dismiss) private var dismiss
+    var onClose: () -> Void
+    @State private var cliDetailsExpanded = false
 
     private let repositoryURL = URL(string: "https://github.com/asetho/ChatGPT-Usage")!
 
@@ -438,9 +442,29 @@ struct UsageSettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Settings").font(.headline)
+        ScrollView { controls.padding(14) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .monospaced(false)
+            .preferredColorScheme(.dark)
+            .onAppear { settings.reloadLoginStatus() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                settings.reloadLoginStatus()
+            }
+    }
 
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            generalSettings
+            Divider()
+            cliSettings
+            Divider()
+            updateSettings
+        }
+    }
+
+    private var generalSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeading("General")
             Toggle("Launch at login", isOn: Binding(
                 get: { settings.launchAtLogin },
                 set: { settings.setLaunchAtLogin($0) }
@@ -478,40 +502,69 @@ struct UsageSettingsView: View {
                 Button("Reset") { settings.resetDashboardAccentColor() }
                     .accessibilityLabel("Reset accent color")
             }
+        }
+    }
 
-            Divider()
-
-            Text("Codex CLI").font(.subheadline.weight(.semibold))
-            Text(settings.codexExecutablePath == nil ? "Automatic detection" : "Selected executable")
-                .font(.caption).foregroundStyle(.secondary)
-            Text(settings.codexExecutablePath ?? CodexExecutableLocator.find() ?? "Codex was not found.")
-                .font(.caption).textSelection(.enabled)
-                .lineLimit(3).truncationMode(.middle)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack {
-                Button("Choose…") {
-                    if settings.chooseExecutable() { store.codexExecutableDidChange() }
-                }
-                if settings.codexExecutablePath != nil {
-                    Button("Use Automatic") {
-                        settings.useAutomaticDetection()
-                        store.codexExecutableDidChange()
-                    }
+    private var cliSettings: some View {
+        let path = settings.codexExecutablePath ?? CodexExecutableLocator.find()
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionHeading("Codex CLI")
+            if store.isSigningInToCodex {
+                Text("Finish signing in in your browser.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if store.codexNeedsSignIn {
+                Button("Sign in with ChatGPT") { store.signInToCodex() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!store.canSignInToCodex)
+                if let message = store.codexSignInMessage {
+                    Text(message).font(.caption).foregroundStyle(.orange)
                 }
             }
-            if let error = settings.executableError {
-                Text(error).font(.caption).foregroundStyle(.orange)
+            if path == nil {
+                Text("Codex was not found. Choose an executable in CLI details.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            CodexCLISection(store: store, showsCheckButton: true)
+            if path != nil, !store.isCodexBundled {
+                Text(settings.codexExecutablePath == nil ? "Detected automatically" : "Selected manually")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if !store.isCodexBundled {
                 Toggle("Automatically update Codex CLI", isOn: $settings.autoUpdateCodex)
                     .toggleStyle(.checkbox)
                     .help("Updates the selected standalone Codex CLI.")
             }
-            CodexCLISection(store: store, showsCheckButton: true)
+            ExpandableSection("CLI details", isExpanded: $cliDetailsExpanded) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let path {
+                        Text(path)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        Button("Choose executable…") {
+                            if settings.chooseExecutable() { store.codexExecutableDidChange() }
+                        }
+                        if settings.codexExecutablePath != nil {
+                            Button("Use Automatic") {
+                                settings.useAutomaticDetection()
+                                store.codexExecutableDidChange()
+                            }
+                        }
+                    }
+                    .disabled(store.isSigningInToCodex)
+                    if let error = settings.executableError {
+                        Text(error).foregroundStyle(.orange)
+                    }
+                }
+                .font(.caption)
+            }
+        }
+    }
 
-            Divider()
-
+    private var updateSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeading("Updates & About")
             HStack(spacing: 12) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable()
@@ -593,23 +646,17 @@ struct UsageSettingsView: View {
                 .accessibilityValue(store.isCheckingForUpdates ? "Checking" : store.isUpToDate ? "Up to date" : "")
 
                 Spacer()
-                Button("Done") { dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
-                    .keyboardShortcut(.defaultAction)
+                Button("Done", action: onClose)
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
             }
         }
-        .padding(14)
-        .frame(width: 320)
-        .monospaced(false)
-        .preferredColorScheme(.dark)
-        .onAppear {
-            settings.reloadLoginStatus()
-            store.clearUpdateCheckConfirmation()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            settings.reloadLoginStatus()
-        }
+    }
+
+    private func sectionHeading(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

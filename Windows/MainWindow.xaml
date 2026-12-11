@@ -183,15 +183,17 @@
                         <StackPanel Margin="15,12">
                             <Grid Margin="0,0,0,5">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                <TextBlock Style="{StaticResource Heading}"><Run Text="[" Foreground="{StaticResource MutedText}" /><Run Text="today" /><Run Text="]" Foreground="{StaticResource MutedText}" /></TextBlock>
+                                <TextBlock Style="{StaticResource Heading}"><Run Text="[" Foreground="{StaticResource MutedText}" /><Run Text="{Binding ActivityHeading, Mode=OneWay}" /><Run Text="]" Foreground="{StaticResource MutedText}" /></TextBlock>
                                 <TextBlock Grid.Column="1" Text="{Binding TodayDate}" Style="{StaticResource TimingText}" TextAlignment="Right" />
                             </Grid>
+                            <TextBlock Text="{Binding LocalHistorySource}" Visibility="{Binding LocalHistorySourceVisibility}"
+                                       Style="{StaticResource TimingText}" Margin="0,0,0,5" />
                             <Grid>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="14" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                <local:DashboardMetric Caption="tokens" Value="{Binding TodayTokens}" ToolTip="Account tokens reported today" />
+                                <local:DashboardMetric Caption="tokens" Value="{Binding TodayTokens}" ToolTip="Tokens recorded in local Codex logs today" />
                                 <local:DashboardMetric Grid.Column="2" Caption="{Binding RequestLabel}" Value="{Binding TodayRequests}" ToolTip="Requests recorded locally" />
-                                <local:DashboardMetric Grid.Row="1" Caption="cost" Value="{Binding TodayCost}" Margin="0,7,0,0"
+                                <local:DashboardMetric Grid.Row="1" Caption="est. cost" Value="{Binding TodayCost}" Margin="0,7,0,0"
                                                        ToolTip="Standard API pricing estimate for supported models in local logs." />
                                 <local:DashboardMetric Grid.Row="1" Grid.Column="2" Caption="model" Value="{Binding TodayModel}"
                                                        Margin="0,7,0,0" ToolTip="Last model recorded locally" />
@@ -310,8 +312,7 @@
                         <StackPanel Margin="15,10">
                             <TextBlock Style="{StaticResource Heading}" Margin="0,0,0,5"><Run Text="[" Foreground="{StaticResource MutedText}" /><Run Text="codex cli" /><Run Text="]" Foreground="{StaticResource MutedText}" /></TextBlock>
                             <local:DashboardMetric Caption="installed" Value="{Binding InstalledCodexVersion}" />
-                            <local:DashboardMetric Caption="latest" Value="{Binding LatestCodexVersion}" Margin="0,5,0,0"
-                                                   Visibility="{Binding StandaloneCodexOptionsVisibility}" />
+                            <local:DashboardMetric Caption="latest" Value="{Binding LatestCodexVersion}" Margin="0,5,0,0" />
                             <WrapPanel Margin="0,5,0,0" Visibility="{Binding CodexUpdateVisibility}">
                                 <Button Content="Update CLI" Click="InstallCodexUpdate_Click" IsEnabled="{Binding CanInstallCodexUpdate}"
                                         Visibility="{Binding InstallCodexVisibility}" Style="{StaticResource DashboardLink}"

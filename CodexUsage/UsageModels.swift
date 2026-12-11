@@ -7,7 +7,7 @@ struct RateLimitsResponse: Decodable, Equatable {
     let rateLimitResetCredits: RateLimitResetCreditsSummary?
 }
 
-struct RateLimitResetCreditsSummary: Decodable, Equatable {
+struct RateLimitResetCreditsSummary: Codable, Equatable, Sendable {
     let availableCount: Int64
     let credits: [RateLimitResetCredit]?
 
@@ -19,13 +19,13 @@ struct RateLimitResetCreditsSummary: Decodable, Equatable {
     }
 }
 
-struct RateLimitResetCredit: Decodable, Equatable {
+struct RateLimitResetCredit: Codable, Equatable, Sendable {
     let expiresAt: Int64?
     let status: String
     let title: String?
 }
 
-struct RateLimitSnapshot: Decodable, Equatable, Identifiable {
+struct RateLimitSnapshot: Codable, Equatable, Identifiable, Sendable {
     let limitId: String?
     let limitName: String?
     let primary: RateLimitWindow?
@@ -82,13 +82,13 @@ struct RateLimitSnapshot: Decodable, Equatable, Identifiable {
     }
 }
 
-struct RateLimitWindow: Decodable, Equatable {
+struct RateLimitWindow: Codable, Equatable, Sendable {
     let usedPercent: Int
     let windowDurationMins: Int64?
     let resetsAt: Int64?
 
     var remainingPercent: Int {
-        min(100, max(0, 100 - usedPercent))
+        100 - min(100, max(0, usedPercent))
     }
 
     func displayedPercent(showsUsed: Bool) -> Int {
@@ -96,7 +96,7 @@ struct RateLimitWindow: Decodable, Equatable {
     }
 }
 
-struct CreditsSnapshot: Decodable, Equatable {
+struct CreditsSnapshot: Codable, Equatable, Sendable {
     let hasCredits: Bool
     let unlimited: Bool
     let balance: String?
@@ -108,19 +108,18 @@ struct CreditsSnapshot: Decodable, Equatable {
     }
 }
 
-struct SpendControlLimitSnapshot: Decodable, Equatable {
+struct SpendControlLimitSnapshot: Codable, Equatable, Sendable {
     let limit: String
     let remainingPercent: Int
     let resetsAt: Int64
     let used: String
 }
 
-struct AccountUsageResponse: Decodable, Equatable {
+struct AccountUsageResponse: Codable, Equatable, Sendable {
     let summary: AccountTokenUsageSummary
-    let dailyUsageBuckets: [AccountTokenUsageDailyBucket]?
 }
 
-struct AccountTokenUsageSummary: Decodable, Equatable {
+struct AccountTokenUsageSummary: Codable, Equatable, Sendable {
     let currentStreakDays: Int64?
     let lifetimeTokens: Int64?
     let longestRunningTurnSec: Int64?
@@ -128,16 +127,11 @@ struct AccountTokenUsageSummary: Decodable, Equatable {
     let peakDailyTokens: Int64?
 }
 
-struct AccountTokenUsageDailyBucket: Decodable, Equatable {
-    let startDate: String
-    let tokens: Int64
-}
-
-struct CodexUsageSnapshot: Equatable {
+struct CodexUsageSnapshot: Codable, Equatable, Sendable {
     let defaultRateLimits: RateLimitSnapshot
     let rateLimitsById: [String: RateLimitSnapshot]
     let rateLimitResetCredits: RateLimitResetCreditsSummary?
-    let accountUsage: AccountUsageResponse?
+    var accountUsage: AccountUsageResponse?
     let fetchedAt: Date
     var ordinaryUsageAllowed: Bool? = nil
 
@@ -162,9 +156,38 @@ struct CodexUsageSnapshot: Equatable {
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
 
-    var todayTokens: Int64? {
-        let key = UsageFormatters.isoDay.string(from: Date())
-        return accountUsage?.dailyUsageBuckets?.first(where: { $0.startDate == key })?.tokens
+}
+
+struct UsageCache {
+    let directory: URL
+    private static let limit = 512 * 1024
+
+    private struct Entry<Value: Codable>: Codable {
+        let source: String
+        let savedAt: Date
+        let value: Value
+    }
+
+    func read<Value: Codable>(_ name: String, source: String) -> (value: Value, savedAt: Date)? {
+        let url = directory.appendingPathComponent("\(name)-v1.json")
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: Self.limit + 1), data.count <= Self.limit,
+              let entry = try? JSONDecoder().decode(Entry<Value>.self, from: data),
+              entry.source == source, entry.savedAt <= Date() else { return nil }
+        return (entry.value, entry.savedAt)
+    }
+
+    func write<Value: Codable>(_ value: Value, name: String, source: String, savedAt: Date = Date()) {
+        guard let data = try? JSONEncoder().encode(Entry(source: source, savedAt: savedAt, value: value)),
+              data.count <= Self.limit else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        try? data.write(to: directory.appendingPathComponent("\(name)-v1.json"), options: .atomic)
+    }
+
+    func clear(_ name: String) {
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("\(name)-v1.json"))
     }
 }
 
@@ -184,14 +207,6 @@ enum UsageFormatters {
         if age < 86_400 { return "\(Int(age / 3_600))h ago" }
         return "\(Int(age / 86_400))d ago"
     }
-
-    static let isoDay: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
-    }()
 
     static var shortTime: DateFormatter { uses24HourTime() ? time24 : time12 }
 
@@ -225,10 +240,13 @@ enum UsageFormatters {
 
     static var fullDateTime: DateFormatter { uses24HourTime() ? dateTime24 : dateTime12 }
 
-    static let compactNumber: NumberFormatter = {
+    private static let compactNumber: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
-        formatter.maximumFractionDigits = 1
+        formatter.usesSignificantDigits = true
+        formatter.minimumSignificantDigits = 1
+        formatter.maximumSignificantDigits = 3
+        formatter.roundingMode = .halfUp
         return formatter
     }()
 
@@ -261,15 +279,15 @@ enum UsageFormatters {
     }
 
     static func tokenCount(_ value: Int64?) -> String {
-        guard let value else { return "—" }
-        let magnitude = Double(value)
-        let divisor: Double
+        guard let value, value >= 0 else { return "—" }
+        let divisor: Int64
         let suffix: String
-        switch abs(magnitude) {
-        case 1_000_000_000...:
+        // Promote a value that would otherwise round to 1,000 of the smaller unit.
+        switch value {
+        case 999_500_000...:
             divisor = 1_000_000_000
             suffix = "B"
-        case 1_000_000...:
+        case 999_500...:
             divisor = 1_000_000
             suffix = "M"
         case 1_000...:
@@ -278,7 +296,8 @@ enum UsageFormatters {
         default:
             return compactNumber.string(from: NSNumber(value: value)) ?? String(value)
         }
-        let number = compactNumber.string(from: NSNumber(value: magnitude / divisor)) ?? "—"
+        let scaled = NSDecimalNumber(decimal: Decimal(value) / Decimal(divisor))
+        let number = compactNumber.string(from: scaled) ?? "—"
         return number + suffix
     }
 }

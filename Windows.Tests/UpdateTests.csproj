@@ -12,6 +12,7 @@
     <Compile Include="../Windows/CodexCliUpdateService.cs" Link="CodexCliUpdateService.cs" />
     <Compile Include="../Windows/DashboardUsage.cs" Link="DashboardUsage.cs" />
     <Compile Include="../Windows/LocalCodexActivity.cs" Link="LocalCodexActivity.cs" />
+    <Compile Include="../Windows/UsageCache.cs" Link="UsageCache.cs" />
     <Compile Include="../Windows/UpdateInstaller.cs" Link="UpdateInstaller.cs" />
   </ItemGroup>
 </Project>

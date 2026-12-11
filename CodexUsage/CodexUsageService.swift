@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import Darwin
 import Foundation
 
@@ -7,6 +8,7 @@ enum CodexUsageError: LocalizedError {
     case launchFailed(String)
     case timedOut
     case invalidResponse
+    case signInRequired
     case server(String)
     case processExited(Int32, String)
 
@@ -20,6 +22,8 @@ enum CodexUsageError: LocalizedError {
             return "Codex took too long to return usage data."
         case .invalidResponse:
             return "Codex returned usage data in an unexpected format."
+        case .signInRequired:
+            return "Sign in with ChatGPT in Settings to see your usage."
         case .server(let message):
             return message
         case .processExited(let status, let detail):
@@ -30,16 +34,25 @@ enum CodexUsageError: LocalizedError {
 }
 
 struct CodexUsageService {
+    static func signIn(at path: String) async throws {
+        _ = try await CodexCLICommand.run(
+            path, arguments: ["login"], captureOutput: false, timeout: 300,
+            workingDirectory: FileManager.default.homeDirectoryForCurrentUser
+        )
+    }
+
     static func fetch(
         timeout: TimeInterval = 15,
         executablePath: String? = nil,
-        optionalUsageTimeout: TimeInterval = 2
+        optionalUsageTimeout: TimeInterval = 2,
+        onQuota: (@Sendable (CodexUsageSnapshot) -> Void)? = nil
     ) async throws -> CodexUsageSnapshot {
         try await Task.detached(priority: .utility) {
             try CodexUsageProbe(
                 timeout: timeout,
                 executablePath: executablePath,
-                optionalUsageTimeout: optionalUsageTimeout
+                optionalUsageTimeout: optionalUsageTimeout,
+                onQuota: onQuota
             ).fetch()
         }.value
     }
@@ -98,6 +111,7 @@ private final class CodexUsageProbe: @unchecked Sendable {
     private let timeout: TimeInterval
     private let executablePath: String?
     private let optionalUsageTimeout: TimeInterval
+    private let onQuota: (@Sendable (CodexUsageSnapshot) -> Void)?
     private let decoder = JSONDecoder()
     private let process = Process()
     private let standardInput = Pipe()
@@ -110,15 +124,19 @@ private final class CodexUsageProbe: @unchecked Sendable {
     private var outputBuffer = Data()
     private var errorBuffer = Data()
     private var limitsResponse: RateLimitsResponse?
+    private var quotaFetchedAt = Date()
     private var usageResponse: AccountUsageResponse?
     private var usageFinished = false
+    private var quotaError: CodexUsageError?
     private var resultError: Error?
     private var didFinish = false
 
-    init(timeout: TimeInterval, executablePath: String?, optionalUsageTimeout: TimeInterval) {
+    init(timeout: TimeInterval, executablePath: String?, optionalUsageTimeout: TimeInterval,
+         onQuota: (@Sendable (CodexUsageSnapshot) -> Void)?) {
         self.timeout = timeout
         self.executablePath = executablePath
         self.optionalUsageTimeout = optionalUsageTimeout
+        self.onQuota = onQuota
     }
 
     func fetch() throws -> CodexUsageSnapshot {
@@ -169,7 +187,7 @@ private final class CodexUsageProbe: @unchecked Sendable {
                 let detail = String(data: self.errorBuffer, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 self.complete(self.limitsResponse == nil
-                    ? CodexUsageError.processExited(terminated.terminationStatus, detail) : nil)
+                    ? self.quotaError ?? CodexUsageError.processExited(terminated.terminationStatus, detail) : nil)
             }
         }
 
@@ -199,22 +217,21 @@ private final class CodexUsageProbe: @unchecked Sendable {
             queue.sync {
                 if !self.didFinish {
                     self.didFinish = true
-                    self.resultError = self.limitsResponse == nil ? CodexUsageError.timedOut : nil
+                    self.resultError = self.limitsResponse == nil ? self.quotaError ?? CodexUsageError.timedOut : nil
                 }
             }
         }
 
         stopProcess()
-        let result = queue.sync {
-            (resultError, limitsResponse, usageResponse)
+        return try queue.sync {
+            if let resultError { throw resultError }
+            guard let snapshot = makeSnapshot() else { throw CodexUsageError.invalidResponse }
+            return snapshot
         }
+    }
 
-        if let resultError = result.0 {
-            throw resultError
-        }
-        guard let limitsResponse = result.1 else {
-            throw CodexUsageError.invalidResponse
-        }
+    private func makeSnapshot() -> CodexUsageSnapshot? {
+        guard let limitsResponse else { return nil }
 
         var buckets = limitsResponse.rateLimitsByLimitId ?? [:]
         if buckets.isEmpty {
@@ -225,8 +242,8 @@ private final class CodexUsageProbe: @unchecked Sendable {
             defaultRateLimits: limitsResponse.rateLimits,
             rateLimitsById: buckets,
             rateLimitResetCredits: limitsResponse.rateLimitResetCredits,
-            accountUsage: result.2,
-            fetchedAt: Date(),
+            accountUsage: usageResponse,
+            fetchedAt: quotaFetchedAt,
             ordinaryUsageAllowed: limitsResponse.ordinaryUsageAllowed
         )
     }
@@ -258,11 +275,30 @@ private final class CodexUsageProbe: @unchecked Sendable {
         guard !didFinish else { return }
         guard let id = (object["id"] as? NSNumber)?.intValue else { return }
 
+        if let quotaError {
+            guard id == 5 else { return }
+            let account = object["result"] as? [String: Any]
+            let requiresAuth = account?["requiresOpenaiAuth"] as? NSNumber
+            let needsSignIn = account?["account"] is NSNull && requiresAuth.map {
+                CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
+            } == true
+            complete(needsSignIn ? CodexUsageError.signInRequired : quotaError)
+            return
+        }
+
         if let error = object["error"] as? [String: Any] {
             let message = error["message"] as? String ?? "Codex could not read usage data."
             if id == 4 {
                 usageFinished = true
                 maybeComplete()
+            } else if id == 3 {
+                // Confirm authentication with Codex before treating a rate-limit error as a sign-in problem.
+                let quotaError = CodexUsageError.server(message)
+                self.quotaError = quotaError
+                send(["id": 5, "method": "account/read", "params": ["refreshToken": false]])
+                queue.asyncAfter(deadline: .now() + optionalUsageTimeout) { [weak self] in
+                    self?.complete(quotaError)
+                }
             } else {
                 complete(CodexUsageError.server(message))
             }
@@ -283,6 +319,8 @@ private final class CodexUsageProbe: @unchecked Sendable {
             switch id {
             case 3:
                 limitsResponse = try decoder.decode(RateLimitsResponse.self, from: data)
+                quotaFetchedAt = Date()
+                if !usageFinished, let snapshot = makeSnapshot() { onQuota?(snapshot) }
                 // Token statistics are optional; do not let a stalled endpoint hide quota data.
                 queue.asyncAfter(deadline: .now() + optionalUsageTimeout) { [weak self] in
                     self?.complete()

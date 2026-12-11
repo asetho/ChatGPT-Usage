@@ -84,6 +84,32 @@ final class UpdateCheckServiceTests: XCTestCase {
 
 @MainActor
 final class UsageStoreTests: XCTestCase {
+    func testRestoresSavedActivityAndRefreshesItWhenQuotaFails() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = UsageCache(directory: directory)
+        let source = LocalCodexHistory.home.path + "\n" + TimeZone.current.identifier
+        let day = Calendar.current.startOfDay(for: Date())
+        let dates = (0..<7).reversed().compactMap { Calendar.current.date(byAdding: .day, value: -$0, to: day) }
+        let saved = LocalCodexHistory(today: nil, days: dates.map { .init(date: $0, tokens: 10) }, isPartial: false)
+        let refreshed = LocalCodexHistory(today: nil, days: dates.map { .init(date: $0, tokens: 20) }, isPartial: false)
+        cache.write(saved, name: "activity", source: source)
+        let otherSource: (value: LocalCodexHistory, savedAt: Date)? = cache.read("activity", source: "other")
+        XCTAssertNil(otherSource)
+        let read = expectation(description: "Read local history after requesting quota")
+        let store = UsageStore(cache: cache, readHistory: {
+            read.fulfill()
+            return refreshed
+        }, fetchSnapshot: { throw CodexUsageError.timedOut })
+        XCTAssertEqual(store.localHistory, saved)
+        XCTAssertNotNil(store.savedHistoryAt)
+        await store.refresh()?.value
+        await fulfillment(of: [read], timeout: 2)
+        XCTAssertEqual(store.localHistory, refreshed)
+        XCTAssertNil(store.savedHistoryAt)
+        XCTAssertNotNil(store.errorMessage)
+    }
+
     func testManualUpdateCheckDistinguishesMalformedCurrentAndNewerReleases() async {
         func release(_ tag: String) -> Data {
             Data("""
@@ -380,12 +406,76 @@ final class UsageModelsTests: XCTestCase {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-05T12:00:00Z"))
         let context = #"{"timestamp":"2026-12-05T11:00:00Z","type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#
         let tokens = #"{"timestamp":"2026-12-05T11:10:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120},"last_token_usage":{"total_tokens":120,"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}}}"#
-        var activity = LocalCodexActivity()
-        activity.ingest(Data([context, tokens, tokens].joined(separator: "\n").utf8),
-                        from: now.addingTimeInterval(-3600), through: now)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let start = calendar.startOfDay(for: now)
+        var log = LocalCodexActivity.SessionLog()
+        for line in [context, tokens, tokens] {
+            log.ingest(Data(line.utf8), from: start, through: now, calendar: calendar)
+        }
+        let activity = try XCTUnwrap(log.days[start])
         XCTAssertEqual(activity.requests, 1)
         XCTAssertEqual(activity.models, [.init(name: "gpt-6.2-sol", tokens: 120)])
         XCTAssertEqual(try XCTUnwrap(activity.estimatedCost), 0.000305, accuracy: 0.0000001)
+
+        let previousSol = context.replacingOccurrences(of: "gpt-6.2-sol", with: "gpt-6-sol")
+        let shortReport = tokens.replacingOccurrences(of: #""total_token_usage":{"total_tokens":120}"#,
+                                                        with: #""total_token_usage":{"total_tokens":240}"#)
+        let longReport = #"{"timestamp":"2026-12-05T11:30:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":310240},"last_token_usage":{"total_tokens":310000,"input_tokens":300000,"cached_input_tokens":200000,"output_tokens":10000}}}}"#
+        for line in [previousSol, shortReport, longReport] {
+            log.ingest(Data(line.utf8), from: start, through: now, calendar: calendar)
+        }
+        let mixed = try XCTUnwrap(log.days[start])
+        XCTAssertEqual(mixed.requests, 3)
+        XCTAssertEqual(mixed.models.map(\.name), ["gpt-6-sol", "gpt-6.2-sol"])
+        XCTAssertEqual(try XCTUnwrap(mixed.estimatedCost), 0.630615, accuracy: 0.0000001)
+    }
+
+    func testLocalHistoryIncludesResumedAndArchivedSessionsAndContinuesAnAppend() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-11T18:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let sessions = home.appendingPathComponent("sessions/2026/11/20")
+        let archive = home.appendingPathComponent("archived_sessions")
+        for folder in [sessions, archive] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let name = "rollout-2026-11-20T12-00-00-\(UUID().uuidString).jsonl"
+        let active = sessions.appendingPathComponent(name)
+        let copy = archive.appendingPathComponent(name)
+        let archived = archive.appendingPathComponent("rollout-2026-11-19T12-00-00-\(UUID().uuidString).jsonl")
+        let context = #"{"timestamp":"2026-12-09T23:59:00Z","type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#
+        func tokens(_ date: String, _ total: Int, _ last: Int) -> String {
+            #"{"timestamp":"\#(date)","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":\#(total)},"last_token_usage":{"total_tokens":\#(last)}}}}"#
+        }
+        func write(_ contents: String, to path: URL) throws {
+            try Data(contents.utf8).write(to: path)
+            try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: path.path)
+        }
+        // Thursday in UTC is still Wednesday in New York at this event's timestamp.
+        let wed = tokens("2026-12-10T01:00:00Z", 100, 100)
+        let thu = tokens("2026-12-10T12:00:00Z", 170, 70)
+        let fri = tokens("2026-12-11T12:00:00Z", 210, 40)
+        let contents = [context, wed, thu, fri].joined(separator: "\n")
+        try write(contents, to: active)
+        try write(contents, to: copy)
+        try write(tokens("2026-12-10T16:00:00Z", 20, 20) + "\n", to: archived)
+
+        let index = LocalCodexLogIndex()
+        let initial = await index.read(home: home, now: now, calendar: calendar)
+        XCTAssertEqual(initial?.days.map(\.tokens), [0, 0, 0, 0, 100, 90, 0])
+        XCTAssertEqual(initial?.isPartial, false)
+
+        let handle = try FileHandle(forWritingTo: active)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(("\n" + fri + "\n").utf8))
+        try handle.close()
+        let updated = await index.read(home: home, now: now, calendar: calendar)
+        XCTAssertEqual(updated?.days.map(\.tokens), [0, 0, 0, 0, 100, 90, 40])
+        XCTAssertEqual(updated?.today?.requests, 1)
+        XCTAssertEqual(updated?.today?.models, [.init(name: "gpt-6.2-sol", tokens: 40)])
     }
     func testUpdateAgeLabelsStayCompact() {
         let now = Date()
@@ -505,6 +595,16 @@ final class UsageModelsTests: XCTestCase {
         XCTAssertEqual(UsageFormatters.tokenCount(1_500), "1.5K")
         XCTAssertEqual(UsageFormatters.tokenCount(2_000_000), "2M")
         XCTAssertEqual(UsageFormatters.tokenCount(10_200_000_000), "10.2B")
+        XCTAssertEqual(UsageFormatters.tokenCount(978_400_000), "978M")
+        XCTAssertEqual(UsageFormatters.tokenCount(77_550_000), "77.6M")
+        XCTAssertEqual(UsageFormatters.tokenCount(1_290_000_000), "1.29B")
+        XCTAssertEqual(UsageFormatters.tokenCount(2_750_000_000), "2.75B")
+        XCTAssertEqual(UsageFormatters.tokenCount(11_400_000_000), "11.4B")
+        XCTAssertEqual(UsageFormatters.tokenCount(999_500), "1M")
+        XCTAssertEqual(UsageFormatters.tokenCount(999_499_999), "999M")
+        XCTAssertEqual(UsageFormatters.tokenCount(999_500_000), "1B")
+        XCTAssertEqual(UsageFormatters.tokenCount(0), "0")
+        XCTAssertEqual(UsageFormatters.tokenCount(nil), "—")
     }
 
     func testCreditBalanceRoundsUpAndClampsToZero() {
@@ -607,9 +707,15 @@ final class CodexUsageServiceTests: XCTestCase {
 
     func testRetainsQuotaWhenTokenStatisticsNeverRespond() async throws {
         let executable = try makeServer(rateLimitsResponse: validRateLimits, usageResponse: "")
+        let quotaArrived = expectation(description: "Quota arrives before optional statistics")
         let snapshot = try await CodexUsageService.fetch(
             timeout: 2, executablePath: executable.path, optionalUsageTimeout: 0.05
-        )
+        ) { partial in
+            XCTAssertEqual(partial.codexRateLimits.weeklyWindow?.remainingPercent, 60)
+            XCTAssertNil(partial.accountUsage)
+            quotaArrived.fulfill()
+        }
+        await fulfillment(of: [quotaArrived], timeout: 1)
 
         XCTAssertEqual(snapshot.codexRateLimits.weeklyWindow?.remainingPercent, 60)
         XCTAssertNil(snapshot.accountUsage)
@@ -673,6 +779,30 @@ final class CodexUsageServiceTests: XCTestCase {
         }
     }
 
+    func testQuotaFailureRequiresSignInOnlyWhenCodexConfirmsIt() async throws {
+        for (account, expected) in [
+            (#"{"account":null,"requiresOpenaiAuth":true}"#, true),
+            (#"{"account":null,"requiresOpenaiAuth":false}"#, false),
+            (#"{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}"#, false),
+            (#"{"requiresOpenaiAuth":true}"#, false)
+        ] {
+            let executable = try makeServer(
+                rateLimitsResponse: #"{"id":3,"error":{"message":"quota unavailable"}}"#,
+                usageResponse: "",
+                accountResponse: #"{"id":5,"result":\#(account)}"#
+            )
+            do {
+                _ = try await CodexUsageService.fetch(timeout: 2, executablePath: executable.path)
+                XCTFail("Expected quota fetch to fail")
+            } catch CodexUsageError.signInRequired {
+                XCTAssertTrue(expected, account)
+            } catch CodexUsageError.server(let message) {
+                XCTAssertFalse(expected, account)
+                XCTAssertEqual(message, "quota unavailable")
+            }
+        }
+    }
+
     func testTimesOutWhenServerDoesNotRespond() async throws {
         let executable = try makeExecutable(
             script: "#!/bin/sh\ntrap 'exit 0' TERM\nwhile IFS= read -r _; do :; done\n"
@@ -693,7 +823,8 @@ final class CodexUsageServiceTests: XCTestCase {
 
     private func makeServer(
         rateLimitsResponse: String,
-        usageResponse: String
+        usageResponse: String,
+        accountResponse: String = ""
     ) throws -> URL {
         try makeExecutable(
             script: """
@@ -701,7 +832,11 @@ final class CodexUsageServiceTests: XCTestCase {
             printf '%s\\n' '{"id":1,"result":{}}'
             printf '%s\\n' '\(rateLimitsResponse)'
             printf '%s\\n' '\(usageResponse)'
-            while IFS= read -r _; do :; done
+            while IFS= read -r request; do
+                case "$request" in
+                    *'"id":5'*) printf '%s\\n' '\(accountResponse)' ;;
+                esac
+            done
             """
         )
     }
