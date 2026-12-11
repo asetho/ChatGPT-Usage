@@ -43,7 +43,7 @@ enum CodexCLIUpdateService {
     }
 
     static func installedVersionText(at path: String) async throws -> String? {
-        versionText(from: try await run(path, arguments: ["--version"], captureOutput: true))
+        versionText(from: try await CodexCLICommand.run(path, arguments: ["--version"], captureOutput: true))
     }
 
     static func versionText(from output: String) -> String? {
@@ -66,31 +66,43 @@ enum CodexCLIUpdateService {
 
     static func supportsUpdate(at path: String) async -> Bool {
         guard !isBundled(path),
-              let help = try? await run(path, arguments: ["update", "--help"], captureOutput: true) else { return false }
+              let help = try? await CodexCLICommand.run(path, arguments: ["update", "--help"], captureOutput: true) else { return false }
         return help.contains("Usage: codex update")
     }
 
     static func install(at path: String) async throws {
         guard !isBundled(path) else { throw URLError(.cannotOpenFile) }
-        _ = try await run(path, arguments: ["update"], captureOutput: false)
+        _ = try await CodexCLICommand.run(path, arguments: ["update"], captureOutput: false)
     }
+}
 
-    private static func run(_ path: String, arguments: [String], captureOutput: Bool) async throws -> String {
+enum CodexCLICommand {
+    static func run(
+        _ path: String,
+        arguments: [String],
+        captureOutput: Bool,
+        timeout: TimeInterval? = nil,
+        workingDirectory: URL = URL(fileURLWithPath: "/", isDirectory: true)
+    ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 continuation.resume(with: Result {
-                    try runCommand(path, arguments: arguments, captureOutput: captureOutput)
+                    try runCommand(path, arguments: arguments, captureOutput: captureOutput,
+                                   timeout: timeout, workingDirectory: workingDirectory)
                 })
             }
         }
     }
 
-    private static func runCommand(_ path: String, arguments: [String], captureOutput: Bool) throws -> String {
+    private static func runCommand(
+        _ path: String, arguments: [String], captureOutput: Bool,
+        timeout: TimeInterval?, workingDirectory: URL
+    ) throws -> String {
         let executable = URL(fileURLWithPath: path)
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
-        process.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
+        process.currentDirectoryURL = workingDirectory
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let output = Pipe()
@@ -105,12 +117,14 @@ enum CodexCLIUpdateService {
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
-        if !captureOutput {
+        if let limit = timeout ?? (captureOutput ? 8 : nil) {
+            if finished.wait(timeout: .now() + limit) == .timedOut {
+                if process.isRunning { process.terminate() }
+                throw URLError(.timedOut)
+            }
+        } else {
             // Let Codex's installer finish its own transaction without interrupting it mid-write.
             finished.wait()
-        } else if finished.wait(timeout: .now() + 8) == .timedOut {
-            if process.isRunning { process.terminate() }
-            throw URLError(.timedOut)
         }
         guard process.terminationStatus == 0 else { throw URLError(.cannotOpenFile) }
         guard captureOutput else { return "" }

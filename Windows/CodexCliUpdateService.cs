@@ -88,17 +88,17 @@ internal static class CodexCliUpdateService
     }
 
     public static async Task<Version?> InstalledVersionAsync(string path) =>
-        ParseVersion(await RunAsync(path, "--version", captureOutput: true));
+        ParseVersion(await CodexCliCommand.RunAsync(path, "--version", captureOutput: true));
 
     public static async Task<string?> InstalledVersionTextAsync(string path) =>
-        ParseVersionText(await RunAsync(path, "--version", captureOutput: true));
+        ParseVersionText(await CodexCliCommand.RunAsync(path, "--version", captureOutput: true));
 
     public static async Task<bool> SupportsUpdateAsync(string path)
     {
         try
         {
             return !IsBundled(path) &&
-                (await RunAsync(path, "update --help", captureOutput: true)).Contains("Usage: codex update", StringComparison.Ordinal);
+                (await CodexCliCommand.RunAsync(path, "update --help", captureOutput: true)).Contains("Usage: codex update", StringComparison.Ordinal);
         }
         catch { return false; }
     }
@@ -106,30 +106,41 @@ internal static class CodexCliUpdateService
     public static async Task InstallAsync(string path)
     {
         if (IsBundled(path)) throw new InvalidOperationException("The desktop app manages this copy of Codex.");
-        await RunAsync(path, "update", captureOutput: false);
+        await CodexCliCommand.RunAsync(path, "update", captureOutput: false);
     }
+}
 
-    private static async Task<string> RunAsync(string path, string arguments, bool captureOutput)
+internal static class CodexCliCommand
+{
+    internal static async Task<string> RunAsync(string path, string arguments, bool captureOutput,
+        TimeSpan? limit = null, string? workingDirectory = null)
     {
         var isShim = Path.GetExtension(path).Equals(".cmd", StringComparison.OrdinalIgnoreCase);
         // Percent expansion and line breaks remain special inside cmd quotes.
         if (isShim && path.Any(value => char.IsControl(value) || value is '%' or '"' or '!'))
-            throw new InvalidOperationException("The Codex launcher path cannot be used for updates.");
+            throw new InvalidOperationException("The Codex launcher path cannot be used.");
         var start = new ProcessStartInfo
         {
             FileName = isShim ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : path,
             Arguments = isShim ? $"/d /s /v:off /c \"\"{path}\" {arguments}\"" : arguments,
-            WorkingDirectory = Environment.SystemDirectory,
+            WorkingDirectory = workingDirectory ?? Environment.SystemDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
-            RedirectStandardOutput = captureOutput
+            RedirectStandardOutput = captureOutput || limit is not null,
+            RedirectStandardError = limit is not null
         };
         using var process = Process.Start(start) ?? throw new IOException("Codex CLI couldn’t start.");
         process.StandardInput.Close();
         using var timeout = new CancellationTokenSource();
-        if (captureOutput) timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        if (limit is { } duration) timeout.CancelAfter(duration);
+        else if (captureOutput) timeout.CancelAfter(TimeSpan.FromSeconds(8));
         var output = "";
+        // The login flow owns its browser URL and credentials. Drain its pipes without retaining either.
+        var discardOutput = !captureOutput && start.RedirectStandardOutput
+            ? process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token) : Task.CompletedTask;
+        var discardError = start.RedirectStandardError
+            ? process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token) : Task.CompletedTask;
         try
         {
             if (captureOutput)
@@ -140,6 +151,7 @@ internal static class CodexCliUpdateService
             }
             // Let the official installer finish its transaction after it starts.
             await process.WaitForExitAsync(timeout.Token);
+            await Task.WhenAll(discardOutput, discardError);
         }
         catch (OperationCanceledException)
         {

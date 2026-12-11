@@ -10,11 +10,19 @@ struct MenuBarTooltipContent: Equatable {
 
 @MainActor
 final class UsageStore: ObservableObject {
-    static let shared = UsageStore()
+    static let shared = UsageStore(
+        cache: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first.map {
+            UsageCache(directory: $0.appendingPathComponent("com.aaronwhippo.CodexUsage", isDirectory: true))
+        },
+        readHistory: { await LocalCodexHistory.readRecent() }
+    )
     private static let creditUseWarningLines = ["Included usage is unavailable.", "Eligible requests may use credits."]
     static let creditUseWarning = creditUseWarningLines.joined(separator: " ")
 
     @Published private(set) var snapshot: CodexUsageSnapshot?
+    @Published private(set) var localHistory: LocalCodexHistory?
+    @Published private(set) var hasLoadedLocalHistory = false
+    @Published private(set) var savedHistoryAt: Date?
     @Published private(set) var isRefreshing = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var availableUpdate: AvailableUpdate?
@@ -32,34 +40,65 @@ final class UsageStore: ObservableObject {
     @Published private(set) var isCheckingCodexUpdate = false
     @Published private(set) var isInstallingCodexUpdate = false
     @Published private(set) var codexUpdateStatus: String?
+    @Published private(set) var codexNeedsSignIn = false
+    @Published private(set) var isSigningInToCodex = false
+    @Published private(set) var codexSignInMessage: String?
 
     private var refreshLoop: Task<Void, Never>?
     private var updateCheckLoop: Task<Void, Never>?
-    private let fetchSnapshot: @MainActor () async throws -> CodexUsageSnapshot
+    private let fetchSnapshot: (@MainActor () async throws -> CodexUsageSnapshot)?
+    private let cache: UsageCache?
+    private let readHistory: (() async -> LocalCodexHistory?)?
+    private var isReadingLocalHistory = false
+    private var lastHistoryRefresh: Date?
+    private(set) var showingSavedQuota = false
+    private var refreshAttempt = 0
+    private var nextCodexReleaseRetry: Date?
     private let fetchUpdate: @MainActor (String) async throws -> AvailableUpdate?
     private var codexUpdatePath: String?
     private var didRequestNotificationPermission = false
     private var isNotifyingCodexUpdate = false
     private var attemptedCodexUpdate: CodexCLIRelease?
+    private var codexSelectionGeneration = 0
 
     private static let updateCheckIntervalNanoseconds: UInt64 = 12 * 60 * 60 * 1_000_000_000
 
     init(
         fetchUpdate: (@MainActor (String) async throws -> AvailableUpdate?)? = nil,
+        cache: UsageCache? = nil,
+        readHistory: (() async -> LocalCodexHistory?)? = nil,
         fetchSnapshot: (@MainActor () async throws -> CodexUsageSnapshot)? = nil
     ) {
         self.fetchUpdate = fetchUpdate ?? { currentVersion in
             try await UpdateCheckService.fetchAvailableUpdate(currentVersion: currentVersion)
         }
-        self.fetchSnapshot = fetchSnapshot ?? {
-            try await CodexUsageService.fetch(executablePath: AppSettings.shared.codexExecutablePath)
-        }
+        self.fetchSnapshot = fetchSnapshot
+        self.cache = cache
+        self.readHistory = readHistory
         updateInstallError = UpdateInstaller.takePreviousError()
+        if let cache {
+            if let entry: (value: String, savedAt: Date) = cache.read("cli-release", source: "openai/codex"),
+               let version = SemanticVersion(entry.value) {
+                latestCodexRelease = CodexCLIRelease(version: version)
+            }
+            if let source = quotaCacheSource,
+               let entry: (value: CodexUsageSnapshot, savedAt: Date) = cache.read("quota", source: source),
+               entry.value.fetchedAt <= entry.savedAt {
+                showingSavedQuota = true
+                snapshot = entry.value
+            }
+            if let entry: (value: LocalCodexHistory, savedAt: Date) = cache.read("activity", source: historyCacheSource),
+               entry.value.days.count == 7, !entry.value.isPartial {
+                localHistory = entry.value
+                savedHistoryAt = entry.savedAt
+                lastHistoryRefresh = entry.savedAt
+            }
+        }
     }
 
     var isStale: Bool {
         guard let snapshot else { return false }
-        return errorMessage != nil || Date().timeIntervalSince(snapshot.fetchedAt) >= 120
+        return showingSavedQuota || errorMessage != nil || Date().timeIntervalSince(snapshot.fetchedAt) >= 120
     }
 
     func statusDescription(showsUsed: Bool) -> String {
@@ -144,20 +183,111 @@ final class UsageStore: ObservableObject {
 
     @discardableResult
     func refresh() -> Task<Void, Never>? {
-        guard !isRefreshing, !isInstallingCodexUpdate else { return nil }
+        refreshLocalHistory()
+        if let retry = nextCodexReleaseRetry, retry <= Date() {
+            Task { await checkCodexUpdate(isManual: false) }
+        }
+        guard !isRefreshing, !isInstallingCodexUpdate, !isSigningInToCodex else { return nil }
         isRefreshing = true
+        let selection = codexSelectionGeneration
+        refreshAttempt += 1
+        let attempt = refreshAttempt
+        let executable = fetchSnapshot == nil ? codexExecutable : nil
+        let source = executable.map { "\(LocalCodexHistory.home.path)\n\($0)" }
 
         return Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isRefreshing = false
+                if selection != self.codexSelectionGeneration { self.refresh() }
+            }
             do {
-                guard let self else { return }
-                let snapshot = try await self.fetchSnapshot()
+                let snapshot: CodexUsageSnapshot
+                if let fetchSnapshot = self.fetchSnapshot {
+                    snapshot = try await fetchSnapshot()
+                } else {
+                    snapshot = try await CodexUsageService.fetch(executablePath: executable) { [weak self] partial in
+                        Task { @MainActor in
+                            guard let self, self.isRefreshing, self.refreshAttempt == attempt,
+                                  selection == self.codexSelectionGeneration else { return }
+                            self.showingSavedQuota = false
+                            self.errorMessage = nil
+                            var display = partial
+                            display.accountUsage = partial.accountUsage ?? self.snapshot?.accountUsage
+                            self.snapshot = display
+                        }
+                    }
+                }
+                guard selection == self.codexSelectionGeneration else { return }
+                self.showingSavedQuota = false
                 self.snapshot = snapshot
                 self.errorMessage = nil
-                self.isRefreshing = false
+                self.codexNeedsSignIn = false
+                self.codexSignInMessage = nil
+                if let source { self.cache?.write(snapshot, name: "quota", source: source) }
             } catch {
-                guard let self else { return }
+                guard selection == self.codexSelectionGeneration else { return }
                 self.errorMessage = error.localizedDescription
-                self.isRefreshing = false
+                if case .signInRequired? = error as? CodexUsageError {
+                    self.codexNeedsSignIn = true
+                    self.snapshot = nil
+                    self.cache?.clear("quota")
+                } else {
+                    self.codexNeedsSignIn = false
+                    self.codexSignInMessage = nil
+                }
+            }
+        }
+    }
+
+    private var historyCacheSource: String { LocalCodexHistory.home.path + "\n" + TimeZone.current.identifier }
+    private var quotaCacheSource: String? {
+        codexExecutable.map { "\(LocalCodexHistory.home.path)\n\($0)" }
+    }
+
+    private func refreshLocalHistory() {
+        guard let readHistory, !isReadingLocalHistory else { return }
+        isReadingLocalHistory = true
+        let source = historyCacheSource
+        Task { [weak self] in
+            let history = await readHistory()
+            guard let self else { return }
+            self.isReadingLocalHistory = false
+            self.hasLoadedLocalHistory = true
+            if history?.isPartial == true, self.localHistory?.isPartial == false {
+                self.savedHistoryAt = self.lastHistoryRefresh
+                return
+            }
+            self.localHistory = history
+            self.savedHistoryAt = nil
+            if let history, !history.isPartial {
+                self.lastHistoryRefresh = Date()
+                self.cache?.write(history, name: "activity", source: source)
+            } else if history == nil {
+                self.cache?.clear("activity")
+            }
+        }
+    }
+
+    var canSignInToCodex: Bool {
+        codexNeedsSignIn && !isRefreshing && !isSigningInToCodex
+            && !isInstallingCodexUpdate && !isInstallingUpdate
+    }
+
+    @discardableResult
+    func signInToCodex() -> Task<Void, Never>? {
+        guard canSignInToCodex, let executable = codexExecutable else { return nil }
+        isSigningInToCodex = true
+        codexSignInMessage = nil
+        return Task {
+            do {
+                try await CodexUsageService.signIn(at: executable)
+                codexNeedsSignIn = false
+                isSigningInToCodex = false
+                await refresh()?.value
+            } catch {
+                isSigningInToCodex = false
+                codexSignInMessage = "Couldn’t complete sign-in. Try again."
             }
         }
     }
@@ -177,7 +307,7 @@ final class UsageStore: ObservableObject {
     }
 
     func installAvailableUpdate() {
-        guard !isInstallingUpdate, !isInstallingCodexUpdate,
+        guard !isInstallingUpdate, !isInstallingCodexUpdate, !isSigningInToCodex,
               let update = availableUpdate, update.package != nil else { return }
         isInstallingUpdate = true
         updateInstallError = nil
@@ -199,10 +329,15 @@ final class UsageStore: ObservableObject {
     }
 
     func codexExecutableDidChange() {
+        codexSelectionGeneration += 1
+        snapshot = nil
+        showingSavedQuota = false
+        cache?.clear("quota")
+        codexNeedsSignIn = false
+        codexSignInMessage = nil
         codexUpdateStatus = nil
         availableCodexUpdate = nil
         installedCodexVersion = nil
-        latestCodexRelease = nil
         canInstallCodexUpdate = false
         isCodexBundled = codexExecutable.map(CodexCLIUpdateService.isBundled) == true
         refresh()
@@ -230,7 +365,6 @@ final class UsageStore: ObservableObject {
             codexUpdateStatus = nil
             availableCodexUpdate = nil
             installedCodexVersion = nil
-            latestCodexRelease = nil
             canInstallCodexUpdate = false
             attemptedCodexUpdate = nil
             codexUpdatePath = executable
@@ -244,28 +378,31 @@ final class UsageStore: ObservableObject {
 
         if isBundled {
             availableCodexUpdate = nil
-            latestCodexRelease = nil
             canInstallCodexUpdate = false
             codexUpdateStatus = "The desktop app manages this copy of Codex."
         }
         do {
-            let versionText = try await CodexCLIUpdateService.installedVersionText(at: executable)
+            async let latestRequest = CodexCLIUpdateService.latestRelease()
+            let versionText = try? await CodexCLIUpdateService.installedVersionText(at: executable)
             guard executable == codexExecutable, !Task.isCancelled else { return }
             installedCodexVersion = versionText
+            guard let latest = try await latestRequest else { throw URLError(.badServerResponse) }
+            guard executable == codexExecutable, !Task.isCancelled else { return }
+            nextCodexReleaseRetry = nil
+            latestCodexRelease = latest
+            cache?.write(latest.version.description, name: "cli-release", source: "openai/codex")
             guard !isBundled else { return }
+            codexUpdateStatus = nil
             guard let version = versionText.flatMap(SemanticVersion.init) else {
                 availableCodexUpdate = nil
                 canInstallCodexUpdate = false
                 if isManual { codexUpdateStatus = "Update checks require a stable Codex CLI version." }
                 return
             }
-            let latest = try await CodexCLIUpdateService.latestRelease()
-            guard executable == codexExecutable, !Task.isCancelled else { return }
-            latestCodexRelease = latest
-            guard let latest, latest.version > version else {
+            guard latest.version > version else {
                 availableCodexUpdate = nil
                 canInstallCodexUpdate = false
-                if isManual { codexUpdateStatus = "Codex CLI is up to date." }
+                codexUpdateStatus = isManual ? "Codex CLI is up to date." : nil
                 return
             }
             let supported = await CodexCLIUpdateService.supportsUpdate(at: executable)
@@ -279,12 +416,14 @@ final class UsageStore: ObservableObject {
                 Task { await notifyCodexUpdate(latest) }
             }
         } catch {
-            if isManual, !isBundled { codexUpdateStatus = "Unable to check for Codex CLI updates right now." }
+            guard executable == codexExecutable, !Task.isCancelled else { return }
+            nextCodexReleaseRetry = Date().addingTimeInterval(300)
+            codexUpdateStatus = "Couldn’t check the latest stable Codex CLI version."
         }
     }
 
     private func installCodexUpdate(automatically: Bool) async {
-        guard canInstallCodexUpdate, !isInstallingCodexUpdate, !isInstallingUpdate,
+        guard canInstallCodexUpdate, !isInstallingCodexUpdate, !isInstallingUpdate, !isSigningInToCodex,
               let update = availableCodexUpdate, let path = codexUpdatePath,
               path == codexExecutable else { return }
         isInstallingCodexUpdate = true
@@ -386,7 +525,7 @@ final class UsageStore: ObservableObject {
             if isManual {
                 isUpToDate = update == nil
                 updateCheckStatus = update.map { "Version \($0.version) is available." }
-            } else if let update, update.package != nil, !isInstallingCodexUpdate,
+            } else if let update, update.package != nil, !isInstallingCodexUpdate, !isSigningInToCodex,
                       AppSettings.shared.claimAutomaticAppUpdate(version: update.version) {
                 installAvailableUpdate()
             }

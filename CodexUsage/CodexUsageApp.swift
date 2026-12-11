@@ -11,6 +11,12 @@ struct CodexUsageApp: App {
         Settings {
             EmptyView()
         }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { appDelegate.openSettings() }
+                    .keyboardShortcut(",")
+            }
+        }
     }
 }
 
@@ -20,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
+    private var settingsWindowController: NSWindowController?
+    private var showsDockIconForSettings = false
     private let menuBarTooltip = MenuBarTooltip()
     private var statusObservers = Set<AnyCancellable>()
 
@@ -60,6 +68,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard showsDockIconForSettings, let window = settingsWindowController?.window else { return true }
+        if sender.isHidden { sender.unhide(nil) }
+        window.makeKeyAndOrderFront(nil)
+        return false
+    }
+
     private func configureStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.behavior = []
@@ -84,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.imageHugsTitle = true
 
         let controller = NSHostingController(
-            rootView: UsageMenuView(store: UsageStore.shared)
+            rootView: UsageMenuView(store: UsageStore.shared, onOpenSettings: { [weak self] in self?.openSettings() })
         )
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller
@@ -213,6 +228,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         screen.map { max(0, $0.visibleFrame.height - 24) }
     }
 
+    func openSettings() {
+        let screen = popover.contentViewController?.view.window?.screen ?? NSApp.keyWindow?.screen ?? NSScreen.main
+        if popover.isShown { popover.performClose(nil) }
+
+        if settingsWindowController == nil {
+            settingsWindowController = makeSettingsWindow(on: screen)
+        }
+        guard let window = settingsWindowController?.window else { return }
+        if !window.isVisible { UsageStore.shared.clearUpdateCheckConfirmation() }
+
+        if NSApp.activationPolicy() == .accessory {
+            showsDockIconForSettings = NSApp.setActivationPolicy(.regular)
+        }
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeSettingsWindow(on screen: NSScreen?) -> NSWindowController {
+        let visibleFrame = screen?.visibleFrame
+        let width = min(380, (visibleFrame?.width ?? 412) - 32)
+        let height = min(540, (visibleFrame?.height ?? 588) - 48)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "ChatGPT Usage Settings"
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        let content = UsageSettingsView(settings: AppSettings.shared, store: UsageStore.shared) { [weak window] in
+            window?.performClose(nil)
+        }
+        window.contentView = NSHostingView(rootView: content)
+        if let visibleFrame {
+            let origin = NSPoint(x: visibleFrame.midX - window.frame.width / 2, y: visibleFrame.midY - window.frame.height / 2)
+            window.setFrameOrigin(origin)
+        } else {
+            window.center()
+        }
+        return NSWindowController(window: window)
+    }
+
     static func openChatGPT() {
         let webFallback = URL(string: "https://chatgpt.com")!
         guard let appURL = NSWorkspace.shared.urlForApplication(
@@ -250,7 +313,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let rootView = UsageMenuView(
             store: UsageStore.shared,
             maximumHeight: usageMenuHeightLimit(on: NSScreen.main),
-            width: previewWidth
+            width: previewWidth,
+            onOpenSettings: { [weak self] in self?.openSettings() }
         )
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: previewWidth, height: 490),
@@ -266,6 +330,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 #endif
+}
+
+extension AppDelegate: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        guard showsDockIconForSettings,
+              let window = notification.object as? NSWindow,
+              window === settingsWindowController?.window else { return }
+        showsDockIconForSettings = false
+        NSApp.setActivationPolicy(.accessory)
+    }
 }
 
 extension AppDelegate: UNUserNotificationCenterDelegate {

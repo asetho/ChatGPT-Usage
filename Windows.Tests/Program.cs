@@ -89,6 +89,14 @@ Check(!CreditUseIndicator.MayUseCredits(false, true, true, "12"), "Warning appea
 Console.WriteLine("PASS: 8 credit warning checks");
 
 var dashboardChecks = checks;
+foreach (var (tokens, label) in new (long?, string)[]
+{
+    (0, "0"), (null, "—"), (950, "950"), (1_500, "1.5K"), (2_000_000, "2M"),
+    (978_400_000, "978M"), (77_550_000, "77.6M"), (1_290_000_000, "1.29B"),
+    (2_750_000_000, "2.75B"), (11_400_000_000, "11.4B"),
+    (999_500, "1M"), (999_499_999, "999M"), (999_500_000, "1B"),
+})
+    Check(DashboardUsage.TokenCount(tokens) == label, $"Expected {tokens} tokens to display as {label}");
 var utcNow = new DateTimeOffset(2026, 12, 6, 18, 0, 0, TimeSpan.Zero);
 Check(DashboardUsage.Remaining(int.MinValue) == 100 && DashboardUsage.Remaining(80) == 20,
     "Weekly usage did not clamp and convert to remaining");
@@ -107,18 +115,88 @@ Check(DashboardUsage.SegmentCounts([new(.99, 1), new(.01, .65)], 42, distributio
     "Model distribution lost a small share or exceeded the available segments");
 Check(DashboardUsage.SegmentCounts([new(.49, 1)], 40, distribution: false).SequenceEqual([20]),
     "Weekly progress did not retain an unfilled track");
-var activity = new LocalCodexActivity();
-activity.Ingest(new StringReader("""
+var log = new LocalCodexActivity.SessionLog();
+var logDay = DateOnly.FromDateTime(utcNow.UtcDateTime);
+foreach (var line in """
     {"timestamp":"2026-12-06T17:00:00Z","type":"turn_context","payload":{"model":"gpt-6.2-sol"}}
     {"timestamp":"2026-12-06T17:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":100},"last_token_usage":{"total_tokens":100,"input_tokens":75,"cached_input_tokens":15,"output_tokens":25}}}}
     {"timestamp":"2026-12-06T17:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":100},"last_token_usage":{"total_tokens":100}}}}
     {"timestamp":"2026-12-06T17:03:00Z","type":"turn_context","payload":{"model":"gpt-6.1-sol"}}
     {"timestamp":"2026-12-06T17:04:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":101},"last_token_usage":{"total_tokens":1,"input_tokens":1,"cached_input_tokens":0,"output_tokens":0}}}}
-    {"timestamp":"2026-12-07T17:04:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":200},"last_token_usage":{"total_tokens":99}}}}
-    """), utcNow.AddHours(-18), utcNow);
-Check(activity.Requests == 2 && activity.NewestModel == "gpt-6.1-sol" &&
-    activity.Models.Select(model => model.Tokens).SequenceEqual([100L, 1L]) && activity.EstimatedCost is > 0,
-    "Local activity did not group models, drop duplicate and future events, or preserve the cost estimate");
+    {"timestamp":"2026-12-06T17:05:00Z","type":"turn_context","payload":{"model":"gpt-6-sol"}}
+    {"timestamp":"2026-12-06T17:06:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":221},"last_token_usage":{"total_tokens":120,"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}}}
+    {"timestamp":"2026-12-06T17:07:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":310221},"last_token_usage":{"total_tokens":310000,"input_tokens":300000,"cached_input_tokens":200000,"output_tokens":10000}}}}
+    {"timestamp":"2026-12-07T17:04:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":310320},"last_token_usage":{"total_tokens":99}}}}
+    """.Split('\n'))
+    log.Ingest(System.Text.Encoding.UTF8.GetBytes(line), logDay, utcNow, TimeZoneInfo.Utc);
+var activity = log.Days[logDay];
+Check(activity.Requests == 4 && activity.NewestModel == "gpt-6-sol" &&
+    activity.Models.Select(model => model.Tokens).SequenceEqual([310120L, 100L, 1L]),
+    "Local activity did not group models or drop duplicate and future events");
+Check(activity.EstimatedCost is { } cost && Math.Abs(cost - .6306835) < .0000001,
+    "The mixed-model estimate did not use GPT-6 Sol's short and long context cache rates");
+
+var historyNow = new DateTimeOffset(2026, 12, 11, 18, 0, 0, TimeSpan.Zero);
+var eastern = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+var localHistoryHome = Path.Combine(Path.GetTempPath(), "ChatGPTUsage-local-test-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var activeDirectory = Directory.CreateDirectory(Path.Combine(localHistoryHome, "sessions", "2026", "11", "20"));
+    var archive = Directory.CreateDirectory(Path.Combine(localHistoryHome, "archived_sessions"));
+    var rolloutName = $"rollout-2026-11-20T12-00-00-{Guid.NewGuid():D}.jsonl";
+    var active = Path.Combine(activeDirectory.FullName, rolloutName);
+    var duplicate = Path.Combine(archive.FullName, rolloutName);
+    var archived = Path.Combine(archive.FullName, $"rollout-2026-11-19T12-00-00-{Guid.NewGuid():D}.jsonl");
+    const string context = """{"timestamp":"2026-12-09T23:59:00Z","type":"turn_context","payload":{"model":"gpt-6.2-sol"}}""";
+    static string Tokens(string timestamp, long total, long last) => System.Text.Json.JsonSerializer.Serialize(new
+    {
+        timestamp,
+        type = "event_msg",
+        payload = new
+        {
+            type = "token_count",
+            info = new { total_token_usage = new { total_tokens = total }, last_token_usage = new { total_tokens = last } },
+        },
+    });
+    // Thursday in UTC is still Wednesday in New York at this event's timestamp.
+    var wed = Tokens("2026-12-10T01:00:00Z", 100, 100);
+    var thu = Tokens("2026-12-10T12:00:00Z", 170, 70);
+    var fri = Tokens("2026-12-11T12:00:00Z", 210, 40);
+    var contents = string.Join('\n', context, wed, thu, fri);
+    File.WriteAllText(active, contents);
+    File.WriteAllText(duplicate, contents);
+    File.WriteAllText(archived, Tokens("2026-12-10T16:00:00Z", 20, 20) + "\n");
+    foreach (var file in new[] { active, duplicate, archived }) File.SetLastWriteTimeUtc(file, historyNow.UtcDateTime);
+
+    var index = new LocalCodexLogIndex();
+    var initial = index.Read(localHistoryHome, historyNow, eastern);
+    Check(initial is { IsPartial: false } && initial.Days.Select(day => day.Tokens).SequenceEqual(new long?[] { 0, 0, 0, 0, 100, 90, 0 }),
+        "Local history missed older sessions, double-counted a duplicate, put an event on the wrong date, or read an incomplete line");
+    File.AppendAllText(active, "\n" + fri + "\n");
+    var updated = index.Read(localHistoryHome, historyNow, eastern);
+    Check(updated?.Today is { Requests: 1, Tokens: 40 } today && today.Models.SequenceEqual([new("gpt-6.2-sol", 40)]) &&
+        updated.Days.Select(day => day.Tokens).SequenceEqual(new long?[] { 0, 0, 0, 0, 100, 90, 40 }),
+        "Incremental history did not resume the last record, retain its model, or exclude the repeated total");
+    var cachePath = Path.Combine(localHistoryHome, "cache");
+    var usageCache = new UsageCache(cachePath);
+    usageCache.Write(updated!, "activity", "test-source", DateTimeOffset.UtcNow);
+    var restored = new UsageCache(cachePath).Read<LocalCodexHistory>("activity", "test-source")?.Value;
+    Check(restored is not null && restored.CanRestore() && restored.Today?.Tokens == 40 && restored.Days.SequenceEqual(updated!.Days) &&
+        restored.Today.Models.SequenceEqual(updated.Today!.Models), "Cached dashboard did not survive reopening");
+    var malformed = restored! with { Today = restored.Today! with { Models = [null!] } };
+    usageCache.Write(malformed, "activity", "test-source", DateTimeOffset.UtcNow);
+    Check(usageCache.Read<LocalCodexHistory>("activity", "test-source") is { } invalid && !invalid.Value.CanRestore(),
+        "Dashboard restored a null model entry");
+    Check(DashboardUsage.LocalResetTime(long.MaxValue) is null &&
+        DashboardUsage.LocalResetTime(0)?.ToUnixTimeSeconds() == 0,
+        "Invalid cached reset time was accepted or a valid timestamp was dropped");
+    Check(usageCache.Read<LocalCodexHistory>("activity", "other-source") is null,
+        "Cached dashboard crossed data sources");
+    File.WriteAllText(Path.Combine(cachePath, "activity-v1.json"), "{");
+    Check(usageCache.Read<LocalCodexHistory>("activity", "test-source") is null,
+        "Malformed dashboard cache was accepted");
+}
+finally { Directory.Delete(localHistoryHome, recursive: true); }
 Console.WriteLine($"PASS: {checks - dashboardChecks} dashboard checks");
 
 // Optional network integration check against the repository's actual public assets.
