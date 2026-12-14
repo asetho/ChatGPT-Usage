@@ -119,7 +119,7 @@ internal sealed class LocalCodexActivity
             {
                 "gpt-6.2-sol" or "gpt-6.1-sol" => (2, .1, 10),
                 "gpt-6-sol" => (2, .2, 10),
-                "gpt-6.2-astra" => (8, .4, 40),
+                "gpt-6.3-astra" or "gpt-6.2-astra" => (8, .4, 40),
                 _ => null,
             };
             if (rates is not { } rate || Input is not (>= 0) || Cached is not (>= 0) ||

@@ -135,6 +135,15 @@ Check(activity.Requests == 4 && activity.NewestModel == "gpt-6-sol" &&
     "Local activity did not group models or drop duplicate and future events");
 Check(activity.EstimatedCost is { } cost && Math.Abs(cost - .6306835) < .0000001,
     "The mixed-model estimate did not use GPT-6 Sol's short and long context cache rates");
+foreach (var line in """
+    {"timestamp":"2026-12-06T17:08:00Z","type":"turn_context","payload":{"model":"gpt-6.3-astra"}}
+    {"timestamp":"2026-12-06T17:09:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":310341},"last_token_usage":{"total_tokens":120,"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}}}
+    {"timestamp":"2026-12-06T17:10:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":620341},"last_token_usage":{"total_tokens":310000,"input_tokens":300000,"cached_input_tokens":200000,"output_tokens":10000}}}}
+    """.Split('\n'))
+    log.Ingest(System.Text.Encoding.UTF8.GetBytes(line), logDay, utcNow, TimeZoneInfo.Utc);
+Check(log.Days[logDay] is { Requests: 6, EstimatedCost: { } astraCost } &&
+    Math.Abs(astraCost - (.6306835 + .00122 + 2.36)) < .0000001,
+    "The mixed-model estimate did not use GPT-6.3 Astra's short and long context rates");
 
 var historyNow = new DateTimeOffset(2026, 12, 11, 18, 0, 0, TimeSpan.Zero);
 var eastern = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");

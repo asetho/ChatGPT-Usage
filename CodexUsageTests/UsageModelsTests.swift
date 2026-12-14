@@ -429,6 +429,18 @@ final class UsageModelsTests: XCTestCase {
         XCTAssertEqual(mixed.requests, 3)
         XCTAssertEqual(mixed.models.map(\.name), ["gpt-6-sol", "gpt-6.2-sol"])
         XCTAssertEqual(try XCTUnwrap(mixed.estimatedCost), 0.630615, accuracy: 0.0000001)
+
+        let astra = context.replacingOccurrences(of: "gpt-6.2-sol", with: "gpt-6.3-astra")
+        let astraShort = shortReport.replacingOccurrences(of: #""total_token_usage":{"total_tokens":240}"#,
+                                                           with: #""total_token_usage":{"total_tokens":310360}"#)
+        let astraLong = longReport.replacingOccurrences(of: #""total_token_usage":{"total_tokens":310240}"#,
+                                                         with: #""total_token_usage":{"total_tokens":620360}"#)
+        for line in [astra, astraShort, astraLong] {
+            log.ingest(Data(line.utf8), from: start, through: now, calendar: calendar)
+        }
+        let withAstra = try XCTUnwrap(log.days[start])
+        XCTAssertEqual(withAstra.requests, 5)
+        XCTAssertEqual(try XCTUnwrap(withAstra.estimatedCost), 0.630615 + 0.00122 + 2.36, accuracy: 0.0000001)
     }
 
     func testLocalHistoryIncludesResumedAndArchivedSessionsAndContinuesAnAppend() async throws {
