@@ -117,7 +117,7 @@ struct LocalCodexActivity: Codable, Equatable, Sendable {
             switch model {
             case "gpt-6.2-sol", "gpt-6.1-sol": rates = (2, 0.1, 10)
             case "gpt-6-sol": rates = (2, 0.2, 10)
-            case "gpt-6.2-astra": rates = (8, 0.4, 40)
+            case "gpt-6.3-astra", "gpt-6.2-astra": rates = (8, 0.4, 40)
             default: return nil
             }
             guard let input = input_tokens, let cached = cached_input_tokens, let output = output_tokens,
