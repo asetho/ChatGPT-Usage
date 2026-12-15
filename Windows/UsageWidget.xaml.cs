@@ -34,7 +34,11 @@ public partial class UsageWidget : Window
         Loaded += (_, _) => QueuePositionUpdate();
         SizeChanged += (_, _) => QueuePositionUpdate();
         DpiChanged += (_, _) => QueuePositionUpdate();
-        Closed += (_, _) => SystemParameters.StaticPropertyChanged -= SystemParameters_StaticPropertyChanged;
+        Closed += (_, _) =>
+        {
+            FinishNotificationRecovery(restorePosition: false);
+            SystemParameters.StaticPropertyChanged -= SystemParameters_StaticPropertyChanged;
+        };
         SystemParameters.StaticPropertyChanged += SystemParameters_StaticPropertyChanged;
     }
 
@@ -54,6 +58,7 @@ public partial class UsageWidget : Window
 
     public void ResetPosition()
     {
+        FinishNotificationRecovery(restorePosition: false);
         hasCustomPosition = false;
         ClearSavedPosition();
         QueuePositionUpdate();
@@ -92,6 +97,7 @@ public partial class UsageWidget : Window
             ReleaseMouseCapture();
         }
 
+        FinishNotificationRecovery(restorePosition: false);
         isDragging = true;
         try
         {
@@ -140,13 +146,14 @@ public partial class UsageWidget : Window
             or nameof(SystemParameters.VirtualScreenLeft)
             or nameof(SystemParameters.VirtualScreenTop))
         {
+            FinishNotificationRecovery(restorePosition: true);
             QueuePositionUpdate();
         }
     }
 
     private void QueuePositionUpdate()
     {
-        if (!IsLoaded || isDragging || positionQueued)
+        if (!IsLoaded || isDragging || positionQueued || notificationRecoveryPosition is not null)
         {
             return;
         }
@@ -155,6 +162,8 @@ public partial class UsageWidget : Window
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
             positionQueued = false;
+            if (notificationRecoveryPosition is not null) return;
+
             if (hasCustomPosition)
             {
                 KeepCustomPositionOnScreen();
