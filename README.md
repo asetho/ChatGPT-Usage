@@ -12,7 +12,7 @@ The apps launch a local `codex app-server` process and reuse Codex's existing Ch
 
 ## Screenshots
 
-Illustrative views with sample usage data.
+ChatGPT Usage 1.0.39 on macOS and Windows, with sample usage data.
 
 <table align="center">
   <tr>
@@ -20,16 +20,16 @@ Illustrative views with sample usage data.
     <th>Windows popup</th>
   </tr>
   <tr>
-    <td align="center" valign="top"><img src="Artwork/Screenshots/macos-menu.png" alt="Mac usage popup with sample weekly quota, reset credits, expanded additional limits and token usage, and Settings in the header" width="280"></td>
-    <td align="center" valign="top"><img src="Artwork/Screenshots/windows-popup.png" alt="Windows usage popup with sample weekly quota, reset credits, expanded additional limits and token usage, and Settings in the header" width="280"></td>
+    <td align="center" valign="top"><img src="Artwork/Screenshots/macos-menu.png" alt="Mac dashboard showing sample weekly usage, credits, estimated cost, model activity, and a seven-day token chart" width="280"></td>
+    <td align="center" valign="top"><img src="Artwork/Screenshots/windows-popup.png" alt="Windows dashboard showing sample weekly usage, credits, estimated cost, model activity, and a seven-day token chart" width="280"></td>
   </tr>
   <tr>
     <th>macOS menu bar</th>
     <th>Windows widget</th>
   </tr>
   <tr>
-    <td align="center" valign="top"><img src="Artwork/Screenshots/macos-menubar.png" alt="Mac menu-bar item showing a sample 72% remaining beside Spotlight" width="120"></td>
-    <td align="center" valign="top"><img src="Artwork/Screenshots/windows-widget.png" alt="Windows floating widget showing a sample 72% remaining" width="88"></td>
+    <td align="center" valign="top"><img src="Artwork/Screenshots/macos-menubar.png" alt="Mac menu-bar item showing a sample 49% remaining" width="61"></td>
+    <td align="center" valign="top"><img src="Artwork/Screenshots/windows-widget.png" alt="Windows floating widget showing a sample 49% remaining" width="79"></td>
   </tr>
 </table>
 
