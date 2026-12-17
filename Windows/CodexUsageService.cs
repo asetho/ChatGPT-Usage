@@ -298,17 +298,6 @@ internal sealed class RateLimitWindow
     public long? ResetsAt { get; init; }
 }
 
-internal sealed class AccountUsageResponse
-{
-    public AccountTokenUsageSummary Summary { get; init; } = new();
-}
-
-internal sealed class AccountTokenUsageSummary
-{
-    public long? CurrentStreakDays { get; init; }
-    public long? LifetimeTokens { get; init; }
-}
-
 internal sealed record UsageSnapshot(
     RateLimitSnapshot DefaultRateLimits,
     Dictionary<string, RateLimitSnapshot> RateLimitsById,

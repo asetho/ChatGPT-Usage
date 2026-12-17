@@ -16,8 +16,7 @@ final class UsageStore: ObservableObject {
         },
         readHistory: { await LocalCodexHistory.readRecent() }
     )
-    private static let creditUseWarningLines = ["Included usage is unavailable.", "Eligible requests may use credits."]
-    static let creditUseWarning = creditUseWarningLines.joined(separator: " ")
+    static let creditUseWarning = "Eligible requests may use credits."
 
     @Published private(set) var snapshot: CodexUsageSnapshot?
     @Published private(set) var localHistory: LocalCodexHistory?
@@ -143,7 +142,7 @@ final class UsageStore: ObservableObject {
             return MenuBarTooltipContent(
                 amount: balance,
                 caption: "credits left",
-                details: Self.creditUseWarningLines + ["Updated \(updated)"]
+                details: [Self.creditUseWarning, "Updated \(updated)"]
             )
         }
         guard let weekly = snapshot.codexRateLimits.weeklyWindow else { return nil }

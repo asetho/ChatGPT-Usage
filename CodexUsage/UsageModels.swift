@@ -82,6 +82,31 @@ struct RateLimitSnapshot: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+enum WeeklyUsageLevel {
+    case normal, low, critical, depleted
+
+    init(remaining: Int, isStale: Bool) {
+        guard !isStale else {
+            self = .normal
+            return
+        }
+        switch remaining {
+        case 0: self = .depleted
+        case 1...10: self = .critical
+        case 11...20: self = .low
+        default: self = .normal
+        }
+    }
+
+    var label: String? {
+        switch self {
+        case .normal: nil
+        case .low, .critical: "running out"
+        case .depleted: "depleted"
+        }
+    }
+}
+
 struct RateLimitWindow: Codable, Equatable, Sendable {
     let usedPercent: Int
     let windowDurationMins: Int64?
@@ -117,6 +142,44 @@ struct SpendControlLimitSnapshot: Codable, Equatable, Sendable {
 
 struct AccountUsageResponse: Codable, Equatable, Sendable {
     let summary: AccountTokenUsageSummary
+    var dailyUsageBuckets: [AccountTokenUsageDailyBucket?]? = nil
+
+    func recentTokenDays(endingAt date: Date = Date(), calendar: Calendar = .current) -> [LocalCodexHistory.Day]? {
+        guard let dailyUsageBuckets, !dailyUsageBuckets.isEmpty else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+
+        var tokensByDate: [String: Int64] = [:]
+        for case let bucket? in dailyUsageBuckets {
+            if let startDate = bucket.startDate, let tokens = bucket.tokens, tokens >= 0 {
+                tokensByDate[startDate] = tokens
+            }
+        }
+
+        let today = calendar.startOfDay(for: date)
+        let days = (-6...0).compactMap { offset -> LocalCodexHistory.Day? in
+            guard let day = calendar.date(byAdding: .day, value: offset, to: today) else { return nil }
+            return .init(date: day, tokens: tokensByDate[formatter.string(from: day)])
+        }
+        return days.contains { $0.tokens != nil } ? days : nil
+    }
+}
+
+struct AccountTokenUsageDailyBucket: Codable, Equatable, Sendable {
+    let startDate: String?
+    let tokens: Int64?
+}
+
+extension AccountUsageResponse {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        summary = try fields.decode(AccountTokenUsageSummary.self, forKey: .summary)
+        // Keep the independently reported summary if the optional history is unreadable.
+        dailyUsageBuckets = try? fields.decodeIfPresent([AccountTokenUsageDailyBucket?].self, forKey: .dailyUsageBuckets)
+    }
 }
 
 struct AccountTokenUsageSummary: Codable, Equatable, Sendable {
@@ -299,5 +362,34 @@ enum UsageFormatters {
         let scaled = NSDecimalNumber(decimal: Decimal(value) / Decimal(divisor))
         let number = compactNumber.string(from: scaled) ?? "—"
         return number + suffix
+    }
+
+    static func accountMetrics(_ summary: AccountTokenUsageSummary) -> [(title: String, value: String)] {
+        var metrics: [(String, String)] = []
+        if let tokens = summary.lifetimeTokens, tokens >= 0 {
+            metrics.append(("lifetime", tokenCount(tokens)))
+        }
+        if let streak = summary.currentStreakDays, streak >= 0 {
+            metrics.append(("current streak", streak == 1 ? "1 day" : "\(streak) days"))
+        }
+        if let tokens = summary.peakDailyTokens, tokens >= 0 {
+            metrics.append(("peak day", tokenCount(tokens)))
+        }
+        if let streak = summary.longestStreakDays, streak >= 0 {
+            metrics.append(("longest streak", streak == 1 ? "1 day" : "\(streak) days"))
+        }
+        if let seconds = summary.longestRunningTurnSec, seconds >= 0 {
+            metrics.append(("longest turn", turnDuration(seconds)))
+        }
+        return metrics
+    }
+
+    private static func turnDuration(_ seconds: Int64) -> String {
+        let hours = seconds / 3_600
+        let minutes = seconds / 60 % 60
+        if hours >= 24 { return "\(hours / 24)d \(hours % 24)h" }
+        if hours > 0 { return "\(hours)h \(minutes)m" }
+        if minutes > 0 { return "\(minutes)m \(seconds % 60)s" }
+        return "\(seconds)s"
     }
 }

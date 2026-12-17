@@ -10,6 +10,7 @@ public sealed partial class UsageViewModel
 {
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
     private LocalCodexHistory? localHistory;
+    private IReadOnlyList<LocalCodexHistory.Day>? accountDays;
     private bool isReadingLocalHistory;
     private bool hasLoadedLocalHistory;
     private DateTimeOffset? lastHistoryRefresh;
@@ -24,7 +25,20 @@ public sealed partial class UsageViewModel
     public Visibility WeeklyVisibility => VisibleWhen(lastSnapshot is not null);
     public IReadOnlyList<DashboardSlice> WeeklySlices => RemainingPercentage is int remaining
         ? [new((AppSettings.ShowsWeeklyUsageUsed ? 100 - remaining : remaining) / 100d, 1)] : [];
-    public Visibility LowUsageVisibility => VisibleWhen(!IsStale && RemainingPercentage is <= 20);
+    private WeeklyUsageLevel WeeklyLevel => DashboardUsage.WeeklyLevel(RemainingPercentage, IsStale);
+    public string WeeklyUsageStatus => WeeklyLevel switch
+    {
+        WeeklyUsageLevel.Depleted => "depleted",
+        WeeklyUsageLevel.Low or WeeklyUsageLevel.Critical => "running out",
+        _ => "",
+    };
+    public Visibility LowUsageVisibility => VisibleWhen(WeeklyUsageStatus.Length > 0);
+    public string WeeklyPercentageColor => WeeklyLevel switch
+    {
+        WeeklyUsageLevel.Low => "#FF9230",
+        WeeklyUsageLevel.Critical or WeeklyUsageLevel.Depleted => "#FF5054",
+        _ => "#EDEDED",
+    };
 
     public string WeeklyResetText
     {
@@ -52,7 +66,7 @@ public sealed partial class UsageViewModel
 
     public Visibility PaceVisibility => VisibleWhen(Pace.Length > 0);
     public string UsageWarning => IsStale ? "" : CreditWarningVisibility == Visibility.Visible
-        ? "Included usage unavailable. Eligible requests may use credits."
+        ? CreditUseIndicator.Warning
         : string.IsNullOrEmpty(lastSnapshot?.CodexRateLimits.RateLimitReachedType) ? "" : "A usage limit has been reached.";
     public Visibility UsageWarningVisibility => VisibleWhen(UsageWarning.Length > 0);
     public Visibility ResetSummaryVisibility => VisibleWhen(ResetVisibility == Visibility.Visible || CreditVisibility == Visibility.Visible);
@@ -61,34 +75,43 @@ public sealed partial class UsageViewModel
     public Visibility LoadingVisibility => VisibleWhen(isRefreshing && lastSnapshot is null && ErrorMessage.Length == 0);
     public Visibility EmptyVisibility => VisibleWhen(!isRefreshing && lastSnapshot is null && ErrorMessage.Length == 0);
     public Visibility ActivityVisibility => VisibleWhen(lastSnapshot is not null || localHistory is not null);
-    private DateOnly ActivityDate => localHistory?.Days.LastOrDefault()?.Date ?? DateOnly.FromDateTime(DateTime.Now);
-    private bool IsActivityToday => ActivityDate == DateOnly.FromDateTime(DateTime.Now);
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
+    private DateOnly LocalActivityDate => localHistory?.Days.LastOrDefault()?.Date ?? Today;
+    private long? AccountTodayTokens => accountDays?.LastOrDefault() is { } day && day.Date == Today ? day.Tokens : null;
+    private DateOnly ActivityDate => AccountTodayTokens.HasValue ? Today : LocalActivityDate;
+    private bool IsActivityToday => ActivityDate == Today;
+    private bool IncludesLocalDetails => LocalActivityDate == ActivityDate;
+    private LocalCodexHistory.Activity? LocalDetails => IncludesLocalDetails ? localHistory?.Today : null;
     public string ActivityHeading => IsActivityToday ? "today" : "activity";
     public string TodayDate => $"{DashboardUsage.DayLabel(ActivityDate.ToDateTime(TimeOnly.MinValue))}, {ActivityDate.ToString("MMM d", Invariant).ToLowerInvariant()}";
 
-    public string LocalHistorySource => savedHistoryAt is { } saved ? $"Saved · updated {AgeText(saved)}"
+    public string LocalHistorySource => !IncludesLocalDetails ? "No local details for today"
+        : savedHistoryAt is { } saved ? $"Saved local activity · updated {AgeText(saved)}"
         : !hasLoadedLocalHistory ? "Reading local Codex logs…"
         : localHistory is null ? "No local Codex activity"
-        : localHistory.IsPartial ? "Partial local activity" : "";
+        : localHistory.IsPartial ? "Partial local activity"
+        : AccountTodayTokens.HasValue ? "Requests, cost, and model are local" : "";
     public Visibility LocalHistorySourceVisibility => VisibleWhen(LocalHistorySource.Length != 0);
-    public string TodayTokens => DashboardUsage.TokenCount(localHistory?.Today?.Tokens);
+    public string TodayTokenLabel => AccountTodayTokens.HasValue ? "account tokens" : "local tokens";
+    public string TodayTokenTooltip => AccountTodayTokens.HasValue
+        ? "Daily tokens reported for your account" : "Tokens recorded in local Codex logs";
+    public string TodayTokens => DashboardUsage.TokenCount(AccountTodayTokens ?? LocalDetails?.Tokens);
     public string RequestLabel => localHistory?.IsPartial == true ? "recent requests" : "requests";
-    public string TodayRequests => localHistory?.Today?.Requests.ToString("N0") ?? "—";
-    public string TodayCost => localHistory is { IsPartial: false, Today.EstimatedCost: { } estimate }
+    public string TodayRequests => LocalDetails?.Requests.ToString("N0") ?? "—";
+    public string TodayCost => localHistory?.IsPartial == false && LocalDetails?.EstimatedCost is { } estimate
         ? estimate.ToString("C2", CultureInfo.GetCultureInfo("en-US")) : "—";
-    public string TodayModel => localHistory?.Today?.NewestModel ?? "—";
-    public string ActivityPeriod => localHistory?.IsPartial == true ? "Recent activity"
-        : IsActivityToday ? "today" : ActivityDate.ToString("MMM d", Invariant).ToLowerInvariant();
+    public string TodayModel => LocalDetails?.NewestModel ?? "—";
+    public string ActivityPeriod => "local · " + (localHistory?.IsPartial == true ? "recent activity"
+        : LocalActivityDate == Today ? "today" : LocalActivityDate.ToString("MMM d", Invariant).ToLowerInvariant());
     public IReadOnlyList<DashboardModel> Models { get; private set; } = [];
     public IReadOnlyList<DashboardSlice> ModelSlices { get; private set; } = [];
     public Visibility ModelVisibility => VisibleWhen(Models.Count > 0);
     public IReadOnlyList<DashboardDay> Days { get; private set; } = [];
     public string SevenDayTotal { get; private set; } = "—";
+    public string SevenDayTokenLabel { get; private set; } = "local tokens";
     public Visibility DaysVisibility => VisibleWhen(Days.Count > 0);
-    public Visibility LifetimeVisibility => VisibleWhen(lastSnapshot?.AccountUsage is not null);
-    public string LifetimeTokens => DashboardUsage.TokenCount(lastSnapshot?.AccountUsage?.Summary?.LifetimeTokens);
-    public string Streak => lastSnapshot?.AccountUsage?.Summary?.CurrentStreakDays is long days ? $"{days} days" : "";
-    public Visibility StreakVisibility => VisibleWhen(Streak.Length > 0);
+    public IReadOnlyList<DashboardAccountMetric> AccountMetrics { get; private set; } = [];
+    public Visibility LifetimeVisibility => VisibleWhen(AccountMetrics.Count > 0);
     public string InstalledCodexVersion => installedCodexVersion ?? "—";
     public string LatestCodexVersion => latestCodexRelease?.Version.ToString() ?? (isCheckingCodexUpdate ? "Checking…" : "—");
 
@@ -182,9 +205,13 @@ public sealed partial class UsageViewModel
         }).ToArray();
         ModelSlices = Models.Select(model => new DashboardSlice(model.Share, model.Opacity)).ToArray();
 
-        if (localHistory is { Days: { Count: > 0 } week })
+        var today = Today;
+        AccountMetrics = DashboardUsage.AccountMetrics(lastSnapshot?.AccountUsage?.Summary);
+        accountDays = DashboardUsage.AccountTokenDays(lastSnapshot?.AccountUsage?.DailyUsageBuckets, today);
+        var week = accountDays ?? localHistory?.Days;
+        SevenDayTokenLabel = accountDays is null ? "local tokens" : "account tokens";
+        if (week is { Count: > 0 })
         {
-            var today = DateOnly.FromDateTime(DateTime.Today);
             var peak = Math.Max(1, week.Max(day => day.Tokens.GetValueOrDefault()));
             Days = week.Select(day => new DashboardDay(
                 DashboardUsage.DayLabel(day.Date.ToDateTime(TimeOnly.MinValue))[..1],
@@ -193,7 +220,9 @@ public sealed partial class UsageViewModel
                 day.Tokens is > 0 ? Math.Max(1, (int)Math.Round(32d * day.Tokens.Value / peak, MidpointRounding.AwayFromZero)) : 0,
                 day.Date == today)).ToArray();
             var sevenDayTokens = week.Aggregate(0L, (sum, day) => sum + Math.Min(day.Tokens.GetValueOrDefault(), long.MaxValue - sum));
-            SevenDayTotal = DashboardUsage.TokenCount(week.Any(day => day.Tokens.HasValue) ? sevenDayTokens : null);
+            var reportedDays = week.Count(day => day.Tokens.HasValue);
+            SevenDayTotal = DashboardUsage.TokenCount(reportedDays > 0 ? sevenDayTokens : null);
+            if (reportedDays > 0 && reportedDays < week.Count) SevenDayTokenLabel += " · partial";
         }
         else
         {
@@ -203,15 +232,16 @@ public sealed partial class UsageViewModel
 
         NotifyDashboard(nameof(Plan), nameof(DisplayPercentage), nameof(PercentSuffix), nameof(WeeklyVisibility),
             nameof(WeeklySlices), nameof(ResetSummaryVisibility), nameof(ActivityVisibility), nameof(ActivityHeading), nameof(TodayDate),
-            nameof(LocalHistorySource), nameof(LocalHistorySourceVisibility), nameof(TodayTokens), nameof(RequestLabel), nameof(TodayRequests), nameof(TodayCost), nameof(TodayModel),
+            nameof(LocalHistorySource), nameof(LocalHistorySourceVisibility), nameof(TodayTokens), nameof(TodayTokenLabel), nameof(TodayTokenTooltip),
+            nameof(RequestLabel), nameof(TodayRequests), nameof(TodayCost), nameof(TodayModel),
             nameof(ActivityPeriod), nameof(Models), nameof(ModelSlices), nameof(ModelVisibility), nameof(Days),
-            nameof(SevenDayTotal), nameof(DaysVisibility), nameof(LifetimeVisibility), nameof(LifetimeTokens),
-            nameof(Streak), nameof(StreakVisibility));
+            nameof(SevenDayTotal), nameof(SevenDayTokenLabel), nameof(DaysVisibility), nameof(LifetimeVisibility), nameof(AccountMetrics));
         NotifyDashboardFreshness();
     }
 
     private void NotifyDashboardFreshness() => NotifyDashboard(nameof(WeeklyResetText), nameof(WeeklyResetTooltip),
-        nameof(Pace), nameof(PaceVisibility), nameof(LowUsageVisibility), nameof(UsageWarning),
+        nameof(Pace), nameof(PaceVisibility), nameof(WeeklyUsageStatus), nameof(LowUsageVisibility),
+        nameof(WeeklyPercentageColor), nameof(UsageWarning),
         nameof(UsageWarningVisibility), nameof(IsRefreshing), nameof(RefreshVisibility), nameof(LoadingVisibility),
         nameof(EmptyVisibility));
 

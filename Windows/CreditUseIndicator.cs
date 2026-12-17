@@ -4,6 +4,8 @@ namespace ChatGPTUsage.Windows;
 
 internal static class CreditUseIndicator
 {
+    public const string Warning = "Eligible requests may use credits.";
+
     public static bool MayUseCredits(bool? ordinaryUsageAllowed,
         bool hasCredits, bool unlimited, string? rawBalance)
     {

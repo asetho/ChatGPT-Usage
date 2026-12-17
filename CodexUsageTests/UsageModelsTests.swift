@@ -3,6 +3,73 @@ import ServiceManagement
 import SwiftUI
 @testable import CodexUsage
 
+final class WeeklyUsageLevelTests: XCTestCase {
+    func testWarningThresholdsAndDepletedLabel() {
+        XCTAssertEqual(WeeklyUsageLevel(remaining: 21, isStale: false), .normal)
+        XCTAssertEqual(WeeklyUsageLevel(remaining: 20, isStale: false), .low)
+        XCTAssertEqual(WeeklyUsageLevel(remaining: 11, isStale: false), .low)
+        XCTAssertEqual(WeeklyUsageLevel(remaining: 10, isStale: false), .critical)
+        XCTAssertEqual(WeeklyUsageLevel(remaining: 1, isStale: false).label, "running out")
+        XCTAssertEqual(WeeklyUsageLevel(remaining: 0, isStale: false).label, "depleted")
+        XCTAssertNil(WeeklyUsageLevel(remaining: 0, isStale: true).label)
+    }
+}
+
+final class AccountTokenHistoryTests: XCTestCase {
+    func testSparseAccountHistoryPreservesUnknownAndZeroDays() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let today = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-03-09T02:00:00Z"))
+        let response = try JSONDecoder().decode(AccountUsageResponse.self, from: Data("""
+        {"summary":{"lifetimeTokens":10000},"dailyUsageBuckets":[
+            {"startDate":"2026-03-08","tokens":2400},
+            {"startDate":"2026-03-02","tokens":1500},
+            {"startDate":"2026-03-03","tokens":0},
+            {"startDate":"2026-03-05","tokens":null},
+            {"startDate":"2026-03-06","tokens":-1},
+            {"startDate":"2026-03-09","tokens":500},null]}
+        """.utf8))
+
+        let days = try XCTUnwrap(response.recentTokenDays(endingAt: today, calendar: calendar))
+        XCTAssertEqual(days.map { calendar.component(.day, from: $0.date) }, [2, 3, 4, 5, 6, 7, 8])
+        XCTAssertEqual(days.map(\.tokens), [1500, 0, nil, nil, nil, nil, 2400])
+        let cached = try JSONDecoder().decode(AccountUsageResponse.self, from: JSONEncoder().encode(response))
+        XCTAssertEqual(cached.recentTokenDays(endingAt: today, calendar: calendar), days)
+    }
+
+    func testMissingAndOutOfWindowAccountBucketsAllowLocalFallback() throws {
+        let date = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-16T17:00:00Z"))
+        for json in [
+            #"{"summary":{"lifetimeTokens":10000}}"#,
+            #"{"summary":{"lifetimeTokens":10000},"dailyUsageBuckets":null}"#,
+            #"{"summary":{"lifetimeTokens":10000},"dailyUsageBuckets":[]}"#,
+            #"{"summary":{"lifetimeTokens":10000},"dailyUsageBuckets":[{"startDate":"2026-12-01","tokens":25}]}"#,
+            #"{"summary":{"lifetimeTokens":10000},"dailyUsageBuckets":{}}"#,
+            #"{"summary":{"lifetimeTokens":10000},"dailyUsageBuckets":[{"startDate":"2026-12-16","tokens":"invalid"}]}"#,
+        ] {
+            let response = try JSONDecoder().decode(AccountUsageResponse.self, from: Data(json.utf8))
+            XCTAssertNil(response.recentTokenDays(endingAt: date))
+            XCTAssertEqual(response.summary.lifetimeTokens, 10000)
+        }
+    }
+
+    func testAccountMetricsIncludeReportedLifetimeStatsAndOmitUnavailableValues() throws {
+        let decoder = JSONDecoder()
+        let full = try decoder.decode(AccountUsageResponse.self, from: Data(
+            #"{"summary":{"lifetimeTokens":144000000000,"currentStreakDays":1,"peakDailyTokens":2410000000,"longestStreakDays":80,"longestRunningTurnSec":8400}}"#.utf8
+        ))
+        let metrics = UsageFormatters.accountMetrics(full.summary)
+        XCTAssertEqual(metrics.map(\.title), ["lifetime", "current streak", "peak day", "longest streak", "longest turn"])
+        XCTAssertEqual(metrics.map(\.value), ["144B", "1 day", UsageFormatters.tokenCount(2_410_000_000), "80 days", "2h 20m"])
+
+        let sparse = try decoder.decode(AccountUsageResponse.self, from: Data(
+            #"{"summary":{"lifetimeTokens":-1,"currentStreakDays":0,"longestRunningTurnSec":43}}"#.utf8
+        ))
+        XCTAssertEqual(UsageFormatters.accountMetrics(sparse.summary).map(\.title), ["current streak", "longest turn"])
+        XCTAssertEqual(UsageFormatters.accountMetrics(sparse.summary).map(\.value), ["0 days", "43s"])
+    }
+}
+
 final class UpdateCheckServiceTests: XCTestCase {
     func testCodexCLIRejectsPrereleaseAndMalformedVersion() throws {
         let stable = Data(#"{"tag_name":"rust-v0.174.0","draft":false,"prerelease":false}"#.utf8)
@@ -198,7 +265,6 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(tooltip?.caption, "credits left")
         let updated = UsageFormatters.fullDateTime.string(from: snapshot.fetchedAt)
         XCTAssertEqual(tooltip?.details, [
-            "Included usage is unavailable.",
             "Eligible requests may use credits.",
             "Updated \(updated)"
         ])

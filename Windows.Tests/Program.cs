@@ -1,4 +1,5 @@
 using ChatGPTUsage.Windows;
+using System.Text.Json;
 
 var checks = 0;
 void Check(bool condition, string description)
@@ -100,6 +101,15 @@ foreach (var (tokens, label) in new (long?, string)[]
 var utcNow = new DateTimeOffset(2026, 12, 6, 18, 0, 0, TimeSpan.Zero);
 Check(DashboardUsage.Remaining(int.MinValue) == 100 && DashboardUsage.Remaining(80) == 20,
     "Weekly usage did not clamp and convert to remaining");
+Check(DashboardUsage.WeeklyLevel(21, false) == WeeklyUsageLevel.Normal &&
+    DashboardUsage.WeeklyLevel(20, false) == WeeklyUsageLevel.Low &&
+    DashboardUsage.WeeklyLevel(11, false) == WeeklyUsageLevel.Low &&
+    DashboardUsage.WeeklyLevel(10, false) == WeeklyUsageLevel.Critical &&
+    DashboardUsage.WeeklyLevel(1, false) == WeeklyUsageLevel.Critical &&
+    DashboardUsage.WeeklyLevel(0, false) == WeeklyUsageLevel.Depleted &&
+    DashboardUsage.WeeklyLevel(0, true) == WeeklyUsageLevel.Normal &&
+    DashboardUsage.WeeklyLevel(null, false) == WeeklyUsageLevel.Normal,
+    "Weekly warning thresholds should follow remaining allowance and fresh data");
 Check(DashboardUsage.DayLabel(utcNow) == "sun" && DashboardUsage.DayLabel(utcNow.AddDays(-3)) == "thur",
     "Reset day labels did not match macOS");
 Check(DashboardUsage.Clock(utcNow, uses24Hours: false) == "6:00 pm" &&
@@ -206,6 +216,45 @@ try
         "Malformed dashboard cache was accepted");
 }
 finally { Directory.Delete(localHistoryHome, recursive: true); }
+
+var accountDay = new DateOnly(2026, 3, 8);
+var accountDays = DashboardUsage.AccountTokenDays([
+    new("2026-03-08", 2400), new("2026-03-02", 1500), new("2026-03-03", 0),
+    new("2026-03-05", null), new("2026-03-06", -1), new("2026-03-09", 500), null
+], accountDay);
+Check(accountDays is not null &&
+    accountDays.Select(day => day.Date.Day).SequenceEqual([2, 3, 4, 5, 6, 7, 8]) &&
+    accountDays.Select(day => day.Tokens).SequenceEqual(new long?[] { 1500, 0, null, null, null, null, 2400 }),
+    "Account history should preserve missing dates, zero counts, and the displayed date window");
+Check(DashboardUsage.AccountTokenDays(null, accountDay) is null &&
+    DashboardUsage.AccountTokenDays([], accountDay) is null &&
+    DashboardUsage.AccountTokenDays([new("2026-02-28", 25)], accountDay) is null,
+    "Unavailable account history should allow the local dashboard to supply token counts");
+var accountJsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+foreach (var invalidBuckets in new[] { "{}", """[{"startDate":"2026-03-08","tokens":"invalid"}]""" })
+{
+    var response = JsonSerializer.Deserialize<AccountUsageResponse>(
+        $$"""{"summary":{"lifetimeTokens":10000},"dailyUsageBuckets":{{invalidBuckets}}}""", accountJsonOptions);
+    Check(response is { Summary.LifetimeTokens: 10000, DailyUsageBuckets: null },
+        "Invalid daily history must preserve lifetime statistics");
+}
+var accountResponse = JsonSerializer.Deserialize<AccountUsageResponse>(
+    """{"summary":{"lifetimeTokens":10000},"dailyUsageBuckets":[{"startDate":"2026-03-08","tokens":2400}]}""", accountJsonOptions);
+var cachedAccountResponse = JsonSerializer.Deserialize<AccountUsageResponse>(
+    JsonSerializer.Serialize(accountResponse, accountJsonOptions), accountJsonOptions);
+Check(DashboardUsage.AccountTokenDays(cachedAccountResponse?.DailyUsageBuckets, accountDay)?.Last().Tokens == 2400,
+    "Valid account history should survive the cache round trip");
+var accountSummary = JsonSerializer.Deserialize<AccountTokenUsageSummary>(
+    """{"lifetimeTokens":144000000000,"currentStreakDays":1,"peakDailyTokens":2410000000,"longestStreakDays":80,"longestRunningTurnSec":8400}""",
+    accountJsonOptions);
+Check(DashboardUsage.AccountMetrics(accountSummary).SequenceEqual([
+        new("lifetime", "144B"), new("current streak", "1 day"), new("peak day", DashboardUsage.TokenCount(2_410_000_000)),
+        new("longest streak", "80 days"), new("longest turn", "2h 20m")
+    ]),
+    "Account summary should display all reported lifetime statistics");
+Check(DashboardUsage.AccountMetrics(new() { LifetimeTokens = -1, CurrentStreakDays = 0, LongestRunningTurnSec = 43 })
+    .SequenceEqual([new("current streak", "0 days"), new("longest turn", "43s")]),
+    "Account summary should omit unavailable stats while preserving zero and subminute values");
 Console.WriteLine($"PASS: {checks - dashboardChecks} dashboard checks");
 
 // Optional network integration check against the repository's actual public assets.

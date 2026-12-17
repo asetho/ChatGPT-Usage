@@ -4,6 +4,8 @@ extension Color {
     static let usageAccent = Color(.sRGB, red: 0.37, green: 0.80, blue: 0.72)
     static let usagePrimaryText = Color(.sRGB, red: 237.0 / 255, green: 237.0 / 255, blue: 237.0 / 255)
     static let usageMutedText = Color(.sRGB, red: 135.0 / 255, green: 137.0 / 255, blue: 138.0 / 255)
+    static let usageLow = Color(.sRGB, red: 1, green: 146.0 / 255, blue: 48.0 / 255)
+    static let usageCritical = Color(.sRGB, red: 1, green: 80.0 / 255, blue: 84.0 / 255)
     static let usageLeader = Color(.sRGB, red: 46.0 / 255, green: 46.0 / 255, blue: 49.0 / 255)
 }
 
@@ -85,6 +87,14 @@ struct WeeklyUsageCard: View {
     private var reset: Date? { window.resetsAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
     private var pace: WeeklyUsagePace? { isStale ? nil : WeeklyUsagePace(window: window, fetchedAt: fetchedAt) }
     private var percentage: Int { window.displayedPercent(showsUsed: showsUsed) }
+    private var level: WeeklyUsageLevel { .init(remaining: window.remainingPercent, isStale: isStale) }
+    private var numberColor: Color {
+        switch level {
+        case .normal: .usagePrimaryText
+        case .low: .usageLow
+        case .critical, .depleted: .usageCritical
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -105,16 +115,17 @@ struct WeeklyUsageCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("\(percentage)")
                     .font(.system(size: style.weeklyNumber, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(numberColor)
                 Text(showsUsed ? "% used" : "% left")
                     .font(.system(size: style.title))
                     .foregroundStyle(.secondary)
-                if !isStale && window.remainingPercent <= 20 {
+                if let label = level.label {
                     Spacer(minLength: 6)
                     HStack(spacing: 5) {
                         Image(systemName: "exclamationmark.circle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(numberColor)
                             .accessibilityHidden(true)
-                        Text("running out")
+                        Text(label)
                             .foregroundStyle(Color.usagePrimaryText)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
@@ -201,61 +212,73 @@ private struct SegmentedUsageBar: View {
 struct UsageActivityView: View {
     @Environment(\.dashboardStyle) private var style
     let history: LocalCodexHistory?
+    let accountUsage: AccountUsageResponse?
     let isLoading: Bool
     var savedAt: Date? = nil
 
-    private var sourceText: String? {
-        if let savedAt { return "Saved · updated \(UsageFormatters.updateAgeLabel(savedAt))" }
+    private func sourceText(usesAccountTokens: Bool, includesLocalDetails: Bool) -> String? {
+        if !includesLocalDetails { return "No local details for today" }
+        if let savedAt { return "Saved local activity · updated \(UsageFormatters.updateAgeLabel(savedAt))" }
         if isLoading { return "Reading local Codex logs…" }
         guard let history else { return "No local Codex activity" }
-        return history.isPartial ? "Partial local activity" : nil
+        if history.isPartial { return "Partial local activity" }
+        return usesAccountTokens ? "Requests, cost, and model are local" : nil
     }
 
     var body: some View {
+        let now = Date()
+        let localDate = history?.days.last?.date ?? now
+        let accountDays = accountUsage?.recentTokenDays(endingAt: now)
+        let accountTokens = accountDays?.last?.tokens
+        let usesAccountTokens = accountTokens != nil
+        let date = usesAccountTokens ? now : localDate
+        let includesLocalDetails = Calendar.current.isDate(localDate, inSameDayAs: date)
+        let localDetails = includesLocalDetails ? history?.today : nil
+
         VStack(alignment: .leading, spacing: style.sectionGap) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    let date = history?.days.last?.date ?? Date()
                     dashboardHeading(Calendar.current.isDateInToday(date) ? "today" : "activity", size: style.heading)
                     Spacer()
                     Text("\(UsageFormatters.resetDay(date)), \(UsageFormatters.shortDate.string(from: date).lowercased())")
                         .font(.system(size: style.resetTiming))
                         .foregroundStyle(.secondary)
                 }
-                if let sourceText {
+                if let sourceText = sourceText(usesAccountTokens: usesAccountTokens, includesLocalDetails: includesLocalDetails) {
                     Text(sourceText)
                         .font(.system(size: style.resetTiming))
                         .foregroundStyle(.secondary)
                 }
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                     GridRow {
-                        DashboardMetric(title: "tokens", value: UsageFormatters.tokenCount(history?.today?.tokens))
-                            .help("Tokens recorded in local Codex logs today")
+                        DashboardMetric(title: usesAccountTokens ? "account tokens" : "local tokens",
+                                        value: UsageFormatters.tokenCount(accountTokens ?? localDetails?.tokens))
+                            .help(usesAccountTokens ? "Daily tokens reported for your account" : "Tokens recorded in local Codex logs")
                         DashboardMetric(title: history?.isPartial == true ? "recent requests" : "requests",
-                                        value: history?.today?.requests.formatted() ?? "—")
+                                        value: localDetails?.requests.formatted() ?? "—")
                             .help("Requests recorded locally")
                     }
                     GridRow {
                         DashboardMetric(title: "est. cost",
-                                        value: estimatedCost)
+                                        value: estimatedCost(localDetails))
                             .help("Estimated Standard API token cost for supported models in local logs. Your actual billed amount is unavailable here.")
-                        DashboardMetric(title: "model", value: history?.today?.newestModel ?? "—")
+                        DashboardMetric(title: "model", value: localDetails?.newestModel ?? "—")
                             .help("Last model recorded locally")
                     }
                 }
             }
 
-            if let history {
-                if let models = history.today?.models, !models.isEmpty {
-                    modelSection(models, isPartial: history.isPartial, date: history.days.last?.date ?? Date())
-                }
-                sevenDayChart(history.days)
+            if let history, let models = history.today?.models, !models.isEmpty {
+                modelSection(models, isPartial: history.isPartial, date: localDate)
+            }
+            if let days = accountDays ?? history?.days, !days.isEmpty {
+                sevenDayChart(days, usesAccountTotals: accountDays != nil)
             }
         }
     }
 
-    private var estimatedCost: String {
-        guard history?.isPartial == false, let estimate = history?.today?.estimatedCost else { return "—" }
+    private func estimatedCost(_ activity: LocalCodexActivity?) -> String {
+        guard history?.isPartial == false, let estimate = activity?.estimatedCost else { return "—" }
         return estimate.formatted(.currency(code: "USD"))
     }
 
@@ -268,8 +291,9 @@ struct UsageActivityView: View {
             HStack {
                 dashboardHeading("models", size: style.heading)
                 Spacer()
-                Text(isPartial ? "Recent activity" : Calendar.current.isDateInToday(date) ? "today"
-                    : UsageFormatters.shortDate.string(from: date).lowercased())
+                let period = isPartial ? "recent activity" : Calendar.current.isDateInToday(date) ? "today"
+                    : UsageFormatters.shortDate.string(from: date).lowercased()
+                Text("local · \(period)")
                     .font(.system(size: style.resetTiming))
                     .foregroundStyle(.secondary)
             }
@@ -318,9 +342,11 @@ struct UsageActivityView: View {
         return result
     }
 
-    private func sevenDayChart(_ days: [LocalCodexHistory.Day]) -> some View {
+    private func sevenDayChart(_ days: [LocalCodexHistory.Day], usesAccountTotals: Bool) -> some View {
         let peak = max(1, days.compactMap(\.tokens).max() ?? 0)
         let known = days.compactMap(\.tokens)
+        let scope = usesAccountTotals ? "account" : "local"
+        let coverage = known.count < days.count && !known.isEmpty ? " · partial" : ""
         let total = known.reduce(Int64(0)) { sum, tokens in
             let (next, overflow) = sum.addingReportingOverflow(tokens)
             return overflow ? .max : next
@@ -332,7 +358,7 @@ struct UsageActivityView: View {
                 let sum = Text("∑")
                     .font(.system(size: style.resetTiming * 0.8))
                     .baselineOffset(style.resetTiming * 0.12)
-                Text("\(sum) \(UsageFormatters.tokenCount(known.isEmpty ? nil : total)) tokens")
+                Text("\(sum) \(UsageFormatters.tokenCount(known.isEmpty ? nil : total)) \(scope) tokens\(coverage)")
                     .font(.system(size: style.resetTiming).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
