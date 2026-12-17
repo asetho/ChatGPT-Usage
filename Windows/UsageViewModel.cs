@@ -136,7 +136,7 @@ public sealed partial class UsageViewModel : INotifyPropertyChanged
     public string WidgetRemaining => $"{WeeklyRemaining}{(IsStale ? " !" : "")}";
     public string TrayText => $"ChatGPT weekly usage: {WeeklyRemaining} remaining{(IsStale ? " (stale)" : "")}";
     public string WidgetToolTip => $"{TrayText}." +
-        (CreditWarningVisibility == Visibility.Visible ? " Included usage unavailable; eligible requests may use credits." : "") +
+        (CreditWarningVisibility == Visibility.Visible ? $" {CreditUseIndicator.Warning}" : "") +
         $" {RefreshStatus}. Click to open usage. Drag to move.";
     public string CodexVersions => $"Installed: {InstalledCodexVersion}   Latest: {LatestCodexVersion}";
     public Visibility StandaloneCodexOptionsVisibility => isCodexBundled ? Visibility.Collapsed : Visibility.Visible;

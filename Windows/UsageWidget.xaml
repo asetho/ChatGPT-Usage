@@ -26,7 +26,7 @@
                        Foreground="White" HorizontalAlignment="Left" VerticalAlignment="Center" />
             <Grid Grid.Column="2" Width="21" Height="20" Margin="4,0,0,0"
                   Visibility="{Binding CreditWarningVisibility}"
-                  ToolTip="Included usage unavailable; eligible requests may use credits."
+                  ToolTip="{Binding UsageWarning}"
                   AutomationProperties.Name="Credits may be used">
                 <local:SymbolIcon Kind="CreditCoin" Width="18" Height="18" Foreground="#D7DEE7"
                                   HorizontalAlignment="Left" VerticalAlignment="Center" />

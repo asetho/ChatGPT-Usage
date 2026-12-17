@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ChatGPTUsage.Windows;
 
@@ -13,11 +15,113 @@ public sealed record DashboardModel(string Name, string Tokens, string Percent, 
 }
 public sealed record DashboardSlice(double Share, double Opacity);
 
+internal sealed record AccountTokenUsageDailyBucket(string? StartDate, long? Tokens);
+
+internal sealed class AccountUsageResponse
+{
+    public AccountTokenUsageSummary Summary { get; init; } = new();
+
+    [JsonConverter(typeof(OptionalDailyBucketsConverter))]
+    public List<AccountTokenUsageDailyBucket?>? DailyUsageBuckets { get; init; }
+}
+
+internal sealed class OptionalDailyBucketsConverter : JsonConverter<List<AccountTokenUsageDailyBucket?>>
+{
+    public override List<AccountTokenUsageDailyBucket?>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var value = JsonDocument.ParseValue(ref reader);
+        try
+        {
+            return value.RootElement.Deserialize<List<AccountTokenUsageDailyBucket?>>(options);
+        }
+        catch (JsonException)
+        {
+            // Keep the independently reported summary if the optional history is unreadable.
+            return null;
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<AccountTokenUsageDailyBucket?> value, JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(writer, value, options);
+}
+
+internal sealed class AccountTokenUsageSummary
+{
+    public long? CurrentStreakDays { get; init; }
+    public long? LifetimeTokens { get; init; }
+    public long? PeakDailyTokens { get; init; }
+    public long? LongestStreakDays { get; init; }
+    public long? LongestRunningTurnSec { get; init; }
+}
+
+public sealed record DashboardAccountMetric(string Caption, string Value);
+
+internal enum WeeklyUsageLevel { Normal, Low, Critical, Depleted }
+
 internal static class DashboardUsage
 {
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
+    public static IReadOnlyList<LocalCodexHistory.Day>? AccountTokenDays(
+        IReadOnlyList<AccountTokenUsageDailyBucket?>? buckets, DateOnly today)
+    {
+        if (buckets is not { Count: > 0 }) return null;
+
+        var tokensByDate = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var bucket in buckets)
+        {
+            if (bucket is { StartDate: { } date, Tokens: long tokens } && tokens >= 0)
+                tokensByDate[date] = tokens;
+        }
+
+        var days = Enumerable.Range(-6, 7).Select(offset =>
+        {
+            var date = today.AddDays(offset);
+            return new LocalCodexHistory.Day(date,
+                tokensByDate.TryGetValue(date.ToString("yyyy-MM-dd", Invariant), out long tokens) ? tokens : null);
+        }).ToArray();
+        return days.Any(day => day.Tokens.HasValue) ? days : null;
+    }
+
+    public static IReadOnlyList<DashboardAccountMetric> AccountMetrics(AccountTokenUsageSummary? summary)
+    {
+        if (summary is null) return [];
+
+        var metrics = new List<DashboardAccountMetric>();
+        if (summary.LifetimeTokens is long lifetime && lifetime >= 0)
+            metrics.Add(new("lifetime", TokenCount(lifetime)));
+        if (summary.CurrentStreakDays is long streak && streak >= 0)
+            metrics.Add(new("current streak", streak == 1 ? "1 day" : $"{streak} days"));
+        if (summary.PeakDailyTokens is long peak && peak >= 0)
+            metrics.Add(new("peak day", TokenCount(peak)));
+        if (summary.LongestStreakDays is long longest && longest >= 0)
+            metrics.Add(new("longest streak", longest == 1 ? "1 day" : $"{longest} days"));
+        if (summary.LongestRunningTurnSec is long seconds && seconds >= 0)
+            metrics.Add(new("longest turn", TurnDuration(seconds)));
+        return metrics;
+    }
+
+    private static string TurnDuration(long seconds)
+    {
+        var hours = seconds / 3_600;
+        var minutes = seconds / 60 % 60;
+        if (hours >= 24) return $"{hours / 24}d {hours % 24}h";
+        if (hours > 0) return $"{hours}h {minutes}m";
+        if (minutes > 0) return $"{minutes}m {seconds % 60}s";
+        return $"{seconds}s";
+    }
+
     public static int Remaining(int usedPercent) => 100 - Math.Clamp(usedPercent, 0, 100);
+
+    public static WeeklyUsageLevel WeeklyLevel(int? remaining, bool isStale) => isStale
+        ? WeeklyUsageLevel.Normal
+        : remaining switch
+        {
+            0 => WeeklyUsageLevel.Depleted,
+            >= 1 and <= 10 => WeeklyUsageLevel.Critical,
+            >= 11 and <= 20 => WeeklyUsageLevel.Low,
+            _ => WeeklyUsageLevel.Normal,
+        };
 
     public static DateTimeOffset? LocalResetTime(long? seconds) =>
         seconds is long value && value >= DateTimeOffset.MinValue.ToUnixTimeSeconds() &&

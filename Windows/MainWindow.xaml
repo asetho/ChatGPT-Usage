@@ -142,13 +142,14 @@
                             </Grid>
                             <Grid Margin="0,4,0,8">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                <TextBlock><Run Text="{Binding DisplayPercentage, Mode=OneWay}" FontSize="40" FontWeight="SemiBold" /><Run Text="{Binding PercentSuffix, Mode=OneWay}" FontSize="15" Foreground="{StaticResource SecondaryText}" /></TextBlock>
+                                <TextBlock><Run Text="{Binding DisplayPercentage, Mode=OneWay}" FontSize="40" FontWeight="SemiBold"
+                                                Foreground="{Binding WeeklyPercentageColor}" /><Run Text="{Binding PercentSuffix, Mode=OneWay}" FontSize="15" Foreground="{StaticResource SecondaryText}" /></TextBlock>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                             Margin="0,0,0,7" Visibility="{Binding LowUsageVisibility}">
-                                    <Border Width="11" Height="11" CornerRadius="6" Background="#FF5054" Margin="0,0,5,0">
+                                    <Border Width="11" Height="11" CornerRadius="6" Background="{Binding WeeklyPercentageColor}" Margin="0,0,5,0">
                                         <TextBlock Text="!" FontSize="8" FontWeight="Bold" Foreground="#16171A" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     </Border>
-                                    <TextBlock Text="running out" FontSize="11" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding WeeklyUsageStatus}" FontSize="11" FontWeight="SemiBold" />
                                 </StackPanel>
                             </Grid>
                             <local:DashboardBar Height="14" Accent="{Binding AccentBrush}" Slices="{Binding WeeklySlices}" />
@@ -191,7 +192,7 @@
                             <Grid>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="14" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                <local:DashboardMetric Caption="tokens" Value="{Binding TodayTokens}" ToolTip="Tokens recorded in local Codex logs today" />
+                                <local:DashboardMetric Caption="{Binding TodayTokenLabel}" Value="{Binding TodayTokens}" ToolTip="{Binding TodayTokenTooltip}" />
                                 <local:DashboardMetric Grid.Column="2" Caption="{Binding RequestLabel}" Value="{Binding TodayRequests}" ToolTip="Requests recorded locally" />
                                 <local:DashboardMetric Grid.Row="1" Caption="est. cost" Value="{Binding TodayCost}" Margin="0,7,0,0"
                                                        ToolTip="Standard API pricing estimate for supported models in local logs." />
@@ -228,7 +229,7 @@
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                     <TextBlock Style="{StaticResource Heading}"><Run Text="[" Foreground="{StaticResource MutedText}" /><Run Text="7 days" /><Run Text="]" Foreground="{StaticResource MutedText}" /></TextBlock>
                                     <TextBlock Grid.Column="1" Style="{StaticResource TimingText}" TextAlignment="Right">
-                                        <Run Text="∑" FontSize="9" /> <Run Text="{Binding SevenDayTotal, Mode=OneWay}" /> <Run Text="tokens" />
+                                        <Run Text="∑" FontSize="9" /> <Run Text="{Binding SevenDayTotal, Mode=OneWay}" /> <Run Text="{Binding SevenDayTokenLabel, Mode=OneWay}" />
                                     </TextBlock>
                                 </Grid>
                                 <ItemsControl ItemsSource="{Binding Days}">
@@ -299,11 +300,24 @@
                         <Border Style="{StaticResource DashboardRule}" />
                         <StackPanel Margin="15,11">
                             <TextBlock Style="{StaticResource Heading}" Margin="0,0,0,5"><Run Text="[" Foreground="{StaticResource MutedText}" /><Run Text="lifetime/streak" /><Run Text="]" Foreground="{StaticResource MutedText}" /></TextBlock>
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="14" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                <local:DashboardMetric Caption="lifetime" Value="{Binding LifetimeTokens}" />
-                                <local:DashboardMetric Grid.Column="2" Caption="current streak" Value="{Binding Streak}" Visibility="{Binding StreakVisibility}" />
-                            </Grid>
+                            <ItemsControl ItemsSource="{Binding AccountMetrics}" AlternationCount="2">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemContainerStyle>
+                                    <Style TargetType="ContentPresenter">
+                                        <Setter Property="Margin" Value="0,0,7,5" />
+                                        <Style.Triggers>
+                                            <Trigger Property="ItemsControl.AlternationIndex" Value="1">
+                                                <Setter Property="Margin" Value="7,0,0,5" />
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ItemsControl.ItemContainerStyle>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate><local:DashboardMetric Caption="{Binding Caption}" Value="{Binding Value}" /></DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </StackPanel>
                     </StackPanel>
 

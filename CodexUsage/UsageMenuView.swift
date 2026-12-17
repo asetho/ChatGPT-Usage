@@ -59,14 +59,14 @@ struct UsageMenuView: View {
                     }
                 }
 
-            if let usage = store.snapshot?.accountUsage {
+            let accountMetrics = store.snapshot?.accountUsage.map { UsageFormatters.accountMetrics($0.summary) } ?? []
+            if !accountMetrics.isEmpty {
                 Divider()
                 VStack(alignment: .leading, spacing: 5) {
                     dashboardHeading("lifetime/streak", size: style.heading)
-                    HStack(spacing: 14) {
-                        DashboardMetric(title: "lifetime", value: UsageFormatters.tokenCount(usage.summary.lifetimeTokens))
-                        if let streak = usage.summary.currentStreakDays {
-                            DashboardMetric(title: "current streak", value: "\(streak) days")
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 5) {
+                        ForEach(accountMetrics, id: \.title) { metric in
+                            DashboardMetric(title: metric.title, value: metric.value)
                         }
                     }
                 }
@@ -257,7 +257,8 @@ struct UsageMenuView: View {
     private var localActivityContent: some View {
         VStack(spacing: 0) {
             Divider()
-            UsageActivityView(history: store.localHistory, isLoading: !store.hasLoadedLocalHistory,
+            UsageActivityView(history: store.localHistory, accountUsage: store.snapshot?.accountUsage,
+                              isLoading: !store.hasLoadedLocalHistory,
                               savedAt: store.savedHistoryAt)
                 .padding(.horizontal, horizontalInset)
                 .padding(.vertical, 12)
