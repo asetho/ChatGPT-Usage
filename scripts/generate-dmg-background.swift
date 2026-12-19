@@ -9,7 +9,8 @@ guard CommandLine.arguments.count == 4, ["0", "1"].contains(CommandLine.argument
 let iconURL = URL(fileURLWithPath: CommandLine.arguments[1])
 let outputURL = URL(fileURLWithPath: CommandLine.arguments[2])
 let notarized = CommandLine.arguments[3] == "1"
-let size = NSSize(width: 660, height: 450)
+let artworkHeight: CGFloat = 450
+let size = NSSize(width: 660, height: 482)
 
 guard let bitmap = NSBitmapImageRep(
     bitmapDataPlanes: nil,
@@ -70,6 +71,12 @@ NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
 let bounds = NSRect(origin: .zero, size: size)
 NSGradient(colors: [color(15, 19, 23), color(23, 29, 34), color(15, 20, 24)])?
     .draw(in: bounds, angle: -20)
+
+// Keep the artwork aligned with Finder's icons and let the gradient continue
+// below it when the window's content area is taller than the artwork.
+let artworkOffset = NSAffineTransform()
+artworkOffset.translateX(by: 0, yBy: size.height - artworkHeight)
+artworkOffset.concat()
 rounded(NSRect(x: 18, y: 18, width: 624, height: 414), radius: 22,
         fill: color(255, 255, 255, 0.025), stroke: color(228, 247, 241, 0.10))
 
