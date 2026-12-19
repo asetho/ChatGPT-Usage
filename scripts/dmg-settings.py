@@ -19,7 +19,9 @@ icon = str(staging / "ChatGPT Usage.app" / "Contents" / "Resources" / "AppIcon.i
 format = "UDZO"
 filesystem = "HFS+"
 size = "80M"
-window_rect = ((120, 120), (660, 510))
+# Finder's saved frame includes the title bar. The background covers the full
+# frame height so the content stays covered at different title bar heights.
+window_rect = ((120, 120), (660, 482))
 default_view = "icon-view"
 show_status_bar = False
 show_tab_view = False
