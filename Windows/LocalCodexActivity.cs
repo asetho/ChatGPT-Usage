@@ -11,12 +11,14 @@ internal sealed class LocalCodexActivity
 
     private readonly Dictionary<string, long> tokensByModel = new(StringComparer.Ordinal);
     private DateTimeOffset? newestRequest;
-    private double? cost = 0;
+    private double? cost;
+    private bool hasUnpricedRequests;
 
     public int Requests { get; private set; }
     public string? NewestModel { get; private set; }
     public long Tokens { get; private set; }
     public double? EstimatedCost => Requests == 0 ? null : cost;
+    public bool IsCostPartial => EstimatedCost.HasValue && hasUnpricedRequests;
     public IReadOnlyList<Model> Models => tokensByModel.OrderByDescending(item => item.Value)
         .ThenBy(item => item.Key, StringComparer.Ordinal).Select(item => new Model(item.Key, item.Value)).ToArray();
 
@@ -34,7 +36,8 @@ internal sealed class LocalCodexActivity
             newestRequest = date;
             NewestModel = other.NewestModel;
         }
-        cost += other.cost;
+        if (other.EstimatedCost is { } estimate) cost = (cost ?? 0) + estimate;
+        hasUnpricedRequests |= other.hasUnpricedRequests;
     }
 
     private void Record(TokenUsage usage, string? model, DateTimeOffset date)
@@ -49,7 +52,8 @@ internal sealed class LocalCodexActivity
             newestRequest = date;
             NewestModel = model;
         }
-        cost += usage.Estimate(label);
+        if (usage.Estimate(label) is { } estimate) cost = (cost ?? 0) + estimate;
+        else hasUnpricedRequests = true;
     }
 
     internal sealed class SessionLog
@@ -115,16 +119,25 @@ internal sealed class LocalCodexActivity
         public double? Estimate(string model)
         {
             // Match the Mac dashboard's Standard API estimate. Unpriced models stay unpriced.
-            (double Input, double Cached, double Output)? rates = model switch
+            (double Input, double Cached, double Output, bool HasLongRate)? rates = model switch
             {
-                "gpt-6.2-sol" or "gpt-6.1-sol" => (2, .1, 10),
-                "gpt-6-sol" => (2, .2, 10),
-                "gpt-6.3-astra" or "gpt-6.2-astra" => (8, .4, 40),
+                "gpt-6.3-astra" or "gpt-6.2-astra" => (8, .4, 40, true),
+                "gpt-6-astra" => (10, 1, 50, true),
+                "gpt-6.2-sol" or "gpt-6.1-sol" => (2, .1, 10, true),
+                "gpt-6-sol" => (2, .2, 10, true),
+                "gpt-6.1-terra" => (1, .05, 5, true),
+                "gpt-6-luna" => (.1, .01, .5, true),
+                "gpt-5.6-sol" or "gpt-5.6" or "gpt-5.5" or "gpt-5.5-2026-04-23" => (5, .5, 30, true),
+                "gpt-5.6-terra" => (2, .2, 12, true),
+                "gpt-5.6-luna" => (.2, .02, 1.2, true),
+                "gpt-5.4" or "gpt-5.4-2026-03-05" => (2.5, .25, 15, true),
+                "gpt-5.4-mini" or "gpt-5.4-mini-2026-03-17" => (.75, .075, 4.5, false),
+                "gpt-5.3-codex" => (1.75, .175, 14, false),
                 _ => null,
             };
             if (rates is not { } rate || Input is not (>= 0) || Cached is not (>= 0) ||
                 Cached > Input || Output is not (>= 0)) return null;
-            var longContext = Input > 272_000;
+            var longContext = rate.HasLongRate && Input > 272_000;
             return ((Input - Cached) * rate.Input * (longContext ? 2 : 1) +
                 Cached * rate.Cached * (longContext ? 2 : 1) +
                 Output * rate.Output * (longContext ? 1.5 : 1)) / 1_000_000;
@@ -137,7 +150,7 @@ internal sealed record LocalCodexHistory(
     LocalCodexHistory.Activity? Today, IReadOnlyList<LocalCodexHistory.Day> Days, bool IsPartial)
 {
     internal sealed record Activity(long Tokens, int Requests, string? NewestModel,
-        double? EstimatedCost, IReadOnlyList<LocalCodexActivity.Model> Models);
+        double? EstimatedCost, IReadOnlyList<LocalCodexActivity.Model> Models, bool IsCostPartial = false);
     internal sealed record Day(DateOnly Date, long? Tokens);
 
     internal bool CanRestore() => !IsPartial && Days is { Count: 7 } &&
@@ -232,7 +245,7 @@ internal sealed class LocalCodexLogIndex
                 .ToArray();
             var todayActivity = totals.TryGetValue(today, out var current)
                 ? new LocalCodexHistory.Activity(current.Tokens, current.Requests, current.NewestModel,
-                    current.EstimatedCost, current.Models)
+                    current.EstimatedCost, current.Models, current.IsCostPartial)
                 : partial ? null : new LocalCodexHistory.Activity(0, 0, null, null, []);
             return new LocalCodexHistory(todayActivity, days, partial);
         }

@@ -43,14 +43,22 @@
                     <ControlTemplate TargetType="local:DashboardMetric">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="{TemplateBinding Caption}" Foreground="{StaticResource SecondaryText}" />
                             <Line Grid.Column="1" X2="1" Stretch="Fill" Stroke="#2E2E31" StrokeDashArray="1 3"
                                   VerticalAlignment="Center" Margin="4,4,4,0" IsHitTestVisible="False" />
                             <TextBlock Grid.Column="2" Text="{TemplateBinding Value}" MaxWidth="125"
                                        TextTrimming="CharacterEllipsis" ToolTip="{TemplateBinding Value}" />
+                            <local:SymbolIcon x:Name="MetricInfo" Grid.Column="3" Kind="Help" Width="10" Height="10"
+                                              Margin="4,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"
+                                              Foreground="{StaticResource SecondaryText}" ToolTip="{TemplateBinding ToolTip}" />
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="ShowsInfo" Value="True">
+                                <Setter TargetName="MetricInfo" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -195,7 +203,7 @@
                                 <local:DashboardMetric Caption="{Binding TodayTokenLabel}" Value="{Binding TodayTokens}" ToolTip="{Binding TodayTokenTooltip}" />
                                 <local:DashboardMetric Grid.Column="2" Caption="{Binding RequestLabel}" Value="{Binding TodayRequests}" ToolTip="Requests recorded locally" />
                                 <local:DashboardMetric Grid.Row="1" Caption="est. cost" Value="{Binding TodayCost}" Margin="0,7,0,0"
-                                                       ToolTip="Standard API pricing estimate for supported models in local logs." />
+                                                       ShowsInfo="{Binding TodayCostIsPartial}" ToolTip="{Binding TodayCostTooltip}" />
                                 <local:DashboardMetric Grid.Row="1" Grid.Column="2" Caption="model" Value="{Binding TodayModel}"
                                                        Margin="0,7,0,0" ToolTip="Last model recorded locally" />
                             </Grid>

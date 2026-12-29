@@ -13,9 +13,12 @@ public sealed class DashboardMetric : Control
         nameof(Caption), typeof(string), typeof(DashboardMetric), new PropertyMetadata(""));
     public static readonly DependencyProperty ValueProperty = DependencyProperty.Register(
         nameof(Value), typeof(string), typeof(DashboardMetric), new PropertyMetadata(""));
+    public static readonly DependencyProperty ShowsInfoProperty = DependencyProperty.Register(
+        nameof(ShowsInfo), typeof(bool), typeof(DashboardMetric), new PropertyMetadata(false));
 
     public string Caption { get => (string)GetValue(CaptionProperty); set => SetValue(CaptionProperty, value); }
     public string Value { get => (string)GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
+    public bool ShowsInfo { get => (bool)GetValue(ShowsInfoProperty); set => SetValue(ShowsInfoProperty, value); }
 
     protected override AutomationPeer OnCreateAutomationPeer() => new MetricAutomationPeer(this);
 
@@ -23,6 +26,7 @@ public sealed class DashboardMetric : Control
     {
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Text;
         protected override string GetNameCore() => $"{metric.Caption}: {metric.Value}";
+        protected override string GetHelpTextCore() => metric.ToolTip as string ?? base.GetHelpTextCore();
     }
 }
 

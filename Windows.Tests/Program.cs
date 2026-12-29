@@ -154,6 +154,48 @@ foreach (var line in """
 Check(log.Days[logDay] is { Requests: 6, EstimatedCost: { } astraCost } &&
     Math.Abs(astraCost - (.6306835 + .00122 + 2.36)) < .0000001,
     "The mixed-model estimate did not use GPT-6.3 Astra's short and long context rates");
+foreach (var line in """
+    {"timestamp":"2026-12-06T17:11:00Z","type":"turn_context","payload":{"model":"gpt-5.6-terra"}}
+    {"timestamp":"2026-12-06T17:12:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":620461},"last_token_usage":{"total_tokens":120,"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}}}
+    {"timestamp":"2026-12-06T17:13:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":930461},"last_token_usage":{"total_tokens":310000,"input_tokens":300000,"cached_input_tokens":200000,"output_tokens":10000}}}}
+    """.Split('\n'))
+    log.Ingest(System.Text.Encoding.UTF8.GetBytes(line), logDay, utcNow, TimeZoneInfo.Utc);
+Check(log.Days[logDay] is { Requests: 8, EstimatedCost: { } terraCost } &&
+    Math.Abs(terraCost - (.6306835 + .00122 + 2.36 + .00035 + .66)) < .0000001,
+    "The mixed-model estimate did not use GPT-5.6 Terra's short and long context rates");
+var completeCost = log.Days[logDay].EstimatedCost;
+Check(!log.Days[logDay].IsCostPartial, "Priced activity should have a complete estimate");
+var unpricedLog = new LocalCodexActivity.SessionLog();
+foreach (var line in """
+    {"timestamp":"2026-12-06T17:14:00Z","type":"turn_context","payload":{"model":"unpriced-model"}}
+    {"timestamp":"2026-12-06T17:15:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120},"last_token_usage":{"total_tokens":120,"input_tokens":100,"cached_input_tokens":50,"output_tokens":20}}}}
+    """.Split('\n'))
+    unpricedLog.Ingest(System.Text.Encoding.UTF8.GetBytes(line), logDay, utcNow, TimeZoneInfo.Utc);
+var unpriced = unpricedLog.Days[logDay];
+Check(unpriced.EstimatedCost is null, "Unpriced activity should not display a zero-dollar estimate");
+unpriced.Merge(log.Days[logDay]);
+Check(unpriced.Requests == 9 && unpriced.EstimatedCost == completeCost && unpriced.IsCostPartial,
+    "An unpriced session should mark the estimate partial while preserving the priced subtotal");
+
+(string Model, double Cost)[] pricedModels = [
+    ("gpt-6.3-astra", 1.22), ("gpt-6.2-astra", 1.22), ("gpt-6-astra", 1.55),
+    ("gpt-6.2-sol", .305), ("gpt-6.1-sol", .305), ("gpt-6-sol", .31),
+    ("gpt-6.1-terra", .1525), ("gpt-6-luna", .0155),
+    ("gpt-5.6-sol", .875), ("gpt-5.6", .875), ("gpt-5.6-terra", .35),
+    ("gpt-5.6-luna", .035), ("gpt-5.5", .875), ("gpt-5.5-2026-04-23", .875),
+    ("gpt-5.4", .4375), ("gpt-5.4-2026-03-05", .4375),
+    ("gpt-5.4-mini", .13125), ("gpt-5.4-mini-2026-03-17", .13125), ("gpt-5.3-codex", .37625)
+];
+foreach (var (model, expectedCost) in pricedModels)
+{
+    var modelLog = new LocalCodexActivity.SessionLog();
+    var contextLine = $$$"""{"timestamp":"2026-12-06T17:00:00Z","type":"turn_context","payload":{"model":"{{{model}}}"}}""";
+    const string tokenLine = """{"timestamp":"2026-12-06T17:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120000},"last_token_usage":{"total_tokens":120000,"input_tokens":100000,"cached_input_tokens":50000,"output_tokens":20000}}}}""";
+    foreach (var line in new[] { contextLine, tokenLine })
+        modelLog.Ingest(System.Text.Encoding.UTF8.GetBytes(line), logDay, utcNow, TimeZoneInfo.Utc);
+    Check(modelLog.Days[logDay] is { EstimatedCost: { } estimate, IsCostPartial: false } &&
+        Math.Abs(estimate - expectedCost) < .0000001, $"Missing or incorrect Standard rate for {model}");
+}
 
 var historyNow = new DateTimeOffset(2026, 12, 11, 18, 0, 0, TimeSpan.Zero);
 var eastern = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
