@@ -507,6 +507,61 @@ final class UsageModelsTests: XCTestCase {
         let withAstra = try XCTUnwrap(log.days[start])
         XCTAssertEqual(withAstra.requests, 5)
         XCTAssertEqual(try XCTUnwrap(withAstra.estimatedCost), 0.630615 + 0.00122 + 2.36, accuracy: 0.0000001)
+
+        let terra = context.replacingOccurrences(of: "gpt-6.2-sol", with: "gpt-5.6-terra")
+        let terraShort = shortReport.replacingOccurrences(of: #""total_token_usage":{"total_tokens":240}"#,
+                                                           with: #""total_token_usage":{"total_tokens":620480}"#)
+        let terraLong = longReport.replacingOccurrences(of: #""total_token_usage":{"total_tokens":310240}"#,
+                                                         with: #""total_token_usage":{"total_tokens":930480}"#)
+        for line in [terra, terraShort, terraLong] {
+            log.ingest(Data(line.utf8), from: start, through: now, calendar: calendar)
+        }
+        let withTerra = try XCTUnwrap(log.days[start])
+        XCTAssertEqual(withTerra.requests, 7)
+        XCTAssertEqual(try XCTUnwrap(withTerra.estimatedCost),
+                       0.630615 + 0.00122 + 2.36 + 0.00035 + 0.66, accuracy: 0.0000001)
+        XCTAssertFalse(withTerra.isCostPartial)
+
+        let unpricedContext = context.replacingOccurrences(of: "gpt-6.2-sol", with: "unpriced-model")
+        let unpricedTokens = tokens.replacingOccurrences(of: #""total_token_usage":{"total_tokens":120}"#,
+                                                          with: #""total_token_usage":{"total_tokens":930600}"#)
+        for line in [unpricedContext, unpricedTokens] {
+            log.ingest(Data(line.utf8), from: start, through: now, calendar: calendar)
+        }
+        let partial = try XCTUnwrap(log.days[start])
+        XCTAssertEqual(partial.requests, 8)
+        XCTAssertEqual(partial.estimatedCost, withTerra.estimatedCost)
+        XCTAssertTrue(partial.isCostPartial)
+        let restored = try JSONDecoder().decode(LocalCodexActivity.self, from: JSONEncoder().encode(partial))
+        XCTAssertEqual(restored.estimatedCost, withTerra.estimatedCost)
+        XCTAssertTrue(restored.isCostPartial)
+    }
+
+    func testStandardRatesForDocumentedCodexModels() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-05T12:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let day = calendar.startOfDay(for: now)
+        let tokenReport = #"{"timestamp":"2026-12-05T11:10:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":120000},"last_token_usage":{"total_tokens":120000,"input_tokens":100000,"cached_input_tokens":50000,"output_tokens":20000}}}}"#
+        let cases: [(String, Double)] = [
+            ("gpt-6.3-astra", 1.22), ("gpt-6.2-astra", 1.22), ("gpt-6-astra", 1.55),
+            ("gpt-6.2-sol", 0.305), ("gpt-6.1-sol", 0.305), ("gpt-6-sol", 0.31),
+            ("gpt-6.1-terra", 0.1525), ("gpt-6-luna", 0.0155),
+            ("gpt-5.6-sol", 0.875), ("gpt-5.6", 0.875), ("gpt-5.6-terra", 0.35),
+            ("gpt-5.6-luna", 0.035), ("gpt-5.5", 0.875), ("gpt-5.5-2026-04-23", 0.875),
+            ("gpt-5.4", 0.4375), ("gpt-5.4-2026-03-05", 0.4375),
+            ("gpt-5.4-mini", 0.13125), ("gpt-5.4-mini-2026-03-17", 0.13125), ("gpt-5.3-codex", 0.37625)
+        ]
+        for (model, expected) in cases {
+            let context = #"{"timestamp":"2026-12-05T11:00:00Z","type":"turn_context","payload":{"model":"\#(model)"}}"#
+            var log = LocalCodexActivity.SessionLog()
+            for line in [context, tokenReport] {
+                log.ingest(Data(line.utf8), from: day, through: now, calendar: calendar)
+            }
+            let activity = try XCTUnwrap(log.days[day], model)
+            XCTAssertEqual(try XCTUnwrap(activity.estimatedCost, model), expected, accuracy: 0.0000001, model)
+            XCTAssertFalse(activity.isCostPartial, model)
+        }
     }
 
     func testLocalHistoryIncludesResumedAndArchivedSessionsAndContinuesAnAppend() async throws {

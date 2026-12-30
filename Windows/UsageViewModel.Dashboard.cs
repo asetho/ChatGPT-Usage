@@ -98,8 +98,13 @@ public sealed partial class UsageViewModel
     public string TodayTokens => DashboardUsage.TokenCount(AccountTodayTokens ?? LocalDetails?.Tokens);
     public string RequestLabel => localHistory?.IsPartial == true ? "recent requests" : "requests";
     public string TodayRequests => LocalDetails?.Requests.ToString("N0") ?? "—";
-    public string TodayCost => localHistory?.IsPartial == false && LocalDetails?.EstimatedCost is { } estimate
+    private double? TodayCostEstimate => localHistory?.IsPartial == false ? LocalDetails?.EstimatedCost : null;
+    public string TodayCost => TodayCostEstimate is { } estimate
         ? estimate.ToString("C2", CultureInfo.GetCultureInfo("en-US")) : "—";
+    public bool TodayCostIsPartial => TodayCostEstimate.HasValue && LocalDetails?.IsCostPartial == true;
+    public string TodayCostTooltip => TodayCostIsPartial
+        ? "Partial estimate. Some requests have no pricing or token details."
+        : "Standard API pricing estimate for supported models in local logs.";
     public string TodayModel => LocalDetails?.NewestModel ?? "—";
     public string ActivityPeriod => "local · " + (localHistory?.IsPartial == true ? "recent activity"
         : LocalActivityDate == Today ? "today" : LocalActivityDate.ToString("MMM d", Invariant).ToLowerInvariant());
@@ -233,7 +238,7 @@ public sealed partial class UsageViewModel
         NotifyDashboard(nameof(Plan), nameof(DisplayPercentage), nameof(PercentSuffix), nameof(WeeklyVisibility),
             nameof(WeeklySlices), nameof(ResetSummaryVisibility), nameof(ActivityVisibility), nameof(ActivityHeading), nameof(TodayDate),
             nameof(LocalHistorySource), nameof(LocalHistorySourceVisibility), nameof(TodayTokens), nameof(TodayTokenLabel), nameof(TodayTokenTooltip),
-            nameof(RequestLabel), nameof(TodayRequests), nameof(TodayCost), nameof(TodayModel),
+            nameof(RequestLabel), nameof(TodayRequests), nameof(TodayCost), nameof(TodayCostIsPartial), nameof(TodayCostTooltip), nameof(TodayModel),
             nameof(ActivityPeriod), nameof(Models), nameof(ModelSlices), nameof(ModelVisibility), nameof(Days),
             nameof(SevenDayTotal), nameof(SevenDayTokenLabel), nameof(DaysVisibility), nameof(LifetimeVisibility), nameof(AccountMetrics));
         NotifyDashboardFreshness();

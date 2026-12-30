@@ -12,7 +12,8 @@ struct LocalCodexActivity: Codable, Equatable, Sendable {
     private(set) var tokens: Int64 = 0
     private var tokensByModel: [String: Int64] = [:]
     private var newestRequest: Date?
-    private var cost: Double? = 0
+    private var cost: Double?
+    private var hasUnpricedRequests: Bool?
 
     var models: [Model] {
         tokensByModel.map { Model(name: $0.key, tokens: $0.value) }.sorted {
@@ -21,6 +22,7 @@ struct LocalCodexActivity: Codable, Equatable, Sendable {
     }
 
     var estimatedCost: Double? { requests == 0 ? nil : cost }
+    var isCostPartial: Bool { estimatedCost != nil && hasUnpricedRequests == true }
 
     fileprivate mutating func merge(_ other: Self) {
         requests += other.requests
@@ -33,7 +35,8 @@ struct LocalCodexActivity: Codable, Equatable, Sendable {
             newestRequest = date
             newestModel = other.newestModel
         }
-        cost = cost.flatMap { subtotal in other.cost.map { subtotal + $0 } }
+        if let estimate = other.estimatedCost { cost = (cost ?? 0) + estimate }
+        if other.hasUnpricedRequests == true { hasUnpricedRequests = true }
     }
 
     private mutating func record(_ usage: Tokens, model: String?, date: Date) {
@@ -46,7 +49,11 @@ struct LocalCodexActivity: Codable, Equatable, Sendable {
             newestRequest = date
             newestModel = model
         }
-        cost = cost.flatMap { subtotal in usage.standardAPIEstimate(model: name).map { subtotal + $0 } }
+        if let estimate = usage.standardAPIEstimate(model: name) {
+            cost = (cost ?? 0) + estimate
+        } else {
+            hasUnpricedRequests = true
+        }
     }
 
     struct SessionLog {
@@ -113,16 +120,25 @@ struct LocalCodexActivity: Codable, Equatable, Sendable {
         func standardAPIEstimate(model: String) -> Double? {
             // Published Standard text rates per million, in USD. Unknown models stay unpriced.
             // https://developers.openai.com/api/docs/pricing
-            let rates: (input: Double, cache: Double, output: Double)
+            let rates: (input: Double, cache: Double, output: Double, hasLongRate: Bool)
             switch model {
-            case "gpt-6.2-sol", "gpt-6.1-sol": rates = (2, 0.1, 10)
-            case "gpt-6-sol": rates = (2, 0.2, 10)
-            case "gpt-6.3-astra", "gpt-6.2-astra": rates = (8, 0.4, 40)
+            case "gpt-6.3-astra", "gpt-6.2-astra": rates = (8, 0.4, 40, true)
+            case "gpt-6-astra": rates = (10, 1, 50, true)
+            case "gpt-6.2-sol", "gpt-6.1-sol": rates = (2, 0.1, 10, true)
+            case "gpt-6-sol": rates = (2, 0.2, 10, true)
+            case "gpt-6.1-terra": rates = (1, 0.05, 5, true)
+            case "gpt-6-luna": rates = (0.1, 0.01, 0.5, true)
+            case "gpt-5.6-sol", "gpt-5.6", "gpt-5.5", "gpt-5.5-2026-04-23": rates = (5, 0.5, 30, true)
+            case "gpt-5.6-terra": rates = (2, 0.2, 12, true)
+            case "gpt-5.6-luna": rates = (0.2, 0.02, 1.2, true)
+            case "gpt-5.4", "gpt-5.4-2026-03-05": rates = (2.5, 0.25, 15, true)
+            case "gpt-5.4-mini", "gpt-5.4-mini-2026-03-17": rates = (0.75, 0.075, 4.5, false)
+            case "gpt-5.3-codex": rates = (1.75, 0.175, 14, false)
             default: return nil
             }
             guard let input = input_tokens, let cached = cached_input_tokens, let output = output_tokens,
                   input >= 0, cached >= 0, cached <= input, output >= 0 else { return nil }
-            let long = input > 272_000
+            let long = rates.hasLongRate && input > 272_000
             return (Double(input - cached) * rates.input * (long ? 2 : 1)
                     + Double(cached) * rates.cache * (long ? 2 : 1)
                     + Double(output) * rates.output * (long ? 1.5 : 1)) / 1_000_000

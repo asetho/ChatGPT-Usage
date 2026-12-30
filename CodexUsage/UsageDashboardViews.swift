@@ -234,6 +234,8 @@ struct UsageActivityView: View {
         let date = usesAccountTokens ? now : localDate
         let includesLocalDetails = Calendar.current.isDate(localDate, inSameDayAs: date)
         let localDetails = includesLocalDetails ? history?.today : nil
+        let estimateNote = history?.isPartial == false && localDetails?.isCostPartial == true
+            ? "Partial estimate. Some requests have no pricing or token details." : nil
 
         VStack(alignment: .leading, spacing: style.sectionGap) {
             VStack(alignment: .leading, spacing: 5) {
@@ -260,8 +262,8 @@ struct UsageActivityView: View {
                     }
                     GridRow {
                         DashboardMetric(title: "est. cost",
-                                        value: estimatedCost(localDetails))
-                            .help("Estimated Standard API token cost for supported models in local logs. Your actual billed amount is unavailable here.")
+                                        value: estimatedCost(localDetails), info: estimateNote)
+                            .help(estimateNote ?? "Estimated Standard API token cost for supported models in local logs. Your actual billed amount is unavailable here.")
                         DashboardMetric(title: "model", value: localDetails?.newestModel ?? "—")
                             .help("Last model recorded locally")
                     }
@@ -400,6 +402,7 @@ struct DashboardMetric: View {
     @Environment(\.dashboardStyle) private var style
     let title: String
     let value: String
+    var info: String? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -420,6 +423,13 @@ struct DashboardMetric: View {
                 .truncationMode(.middle)
                 .minimumScaleFactor(0.85)
                 .layoutPriority(1)
+            if let info {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(info))
+                    .help(info)
+            }
         }
         .accessibilityElement(children: .combine)
     }
