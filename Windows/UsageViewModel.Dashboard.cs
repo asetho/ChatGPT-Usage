@@ -90,8 +90,9 @@ public sealed partial class UsageViewModel
         : !hasLoadedLocalHistory ? "Reading local Codex logs…"
         : localHistory is null ? "No local Codex activity"
         : localHistory.IsPartial ? "Partial local activity"
-        : AccountTodayTokens.HasValue ? "Requests, cost, and model are local" : "";
+        : "";
     public Visibility LocalHistorySourceVisibility => VisibleWhen(LocalHistorySource.Length != 0);
+    public Visibility LocalActivityLabelVisibility => VisibleWhen(AccountTodayTokens.HasValue && LocalHistorySource.Length == 0);
     public string TodayTokenLabel => AccountTodayTokens.HasValue ? "account tokens" : "local tokens";
     public string TodayTokenTooltip => AccountTodayTokens.HasValue
         ? "Daily tokens reported for your account" : "Tokens recorded in local Codex logs";
@@ -237,7 +238,8 @@ public sealed partial class UsageViewModel
 
         NotifyDashboard(nameof(Plan), nameof(DisplayPercentage), nameof(PercentSuffix), nameof(WeeklyVisibility),
             nameof(WeeklySlices), nameof(ResetSummaryVisibility), nameof(ActivityVisibility), nameof(ActivityHeading), nameof(TodayDate),
-            nameof(LocalHistorySource), nameof(LocalHistorySourceVisibility), nameof(TodayTokens), nameof(TodayTokenLabel), nameof(TodayTokenTooltip),
+            nameof(LocalHistorySource), nameof(LocalHistorySourceVisibility), nameof(LocalActivityLabelVisibility),
+            nameof(TodayTokens), nameof(TodayTokenLabel), nameof(TodayTokenTooltip),
             nameof(RequestLabel), nameof(TodayRequests), nameof(TodayCost), nameof(TodayCostIsPartial), nameof(TodayCostTooltip), nameof(TodayModel),
             nameof(ActivityPeriod), nameof(Models), nameof(ModelSlices), nameof(ModelVisibility), nameof(Days),
             nameof(SevenDayTotal), nameof(SevenDayTokenLabel), nameof(DaysVisibility), nameof(LifetimeVisibility), nameof(AccountMetrics));

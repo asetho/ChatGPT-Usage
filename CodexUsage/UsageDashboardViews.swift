@@ -216,13 +216,13 @@ struct UsageActivityView: View {
     let isLoading: Bool
     var savedAt: Date? = nil
 
-    private func sourceText(usesAccountTokens: Bool, includesLocalDetails: Bool) -> String? {
+    private func sourceText(includesLocalDetails: Bool) -> String? {
         if !includesLocalDetails { return "No local details for today" }
         if let savedAt { return "Saved local activity · updated \(UsageFormatters.updateAgeLabel(savedAt))" }
         if isLoading { return "Reading local Codex logs…" }
         guard let history else { return "No local Codex activity" }
         if history.isPartial { return "Partial local activity" }
-        return usesAccountTokens ? "Requests, cost, and model are local" : nil
+        return nil
     }
 
     var body: some View {
@@ -233,6 +233,7 @@ struct UsageActivityView: View {
         let usesAccountTokens = accountTokens != nil
         let date = usesAccountTokens ? now : localDate
         let includesLocalDetails = Calendar.current.isDate(localDate, inSameDayAs: date)
+        let sourceNotice = sourceText(includesLocalDetails: includesLocalDetails)
         let localDetails = includesLocalDetails ? history?.today : nil
         let estimateNote = history?.isPartial == false && localDetails?.isCostPartial == true
             ? "Partial estimate. Some requests have no pricing or token details." : nil
@@ -241,13 +242,20 @@ struct UsageActivityView: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     dashboardHeading(Calendar.current.isDateInToday(date) ? "today" : "activity", size: style.heading)
+                    if usesAccountTokens, sourceNotice == nil {
+                        Text(".local")
+                            .font(.system(size: style.resetTiming))
+                            .foregroundStyle(.secondary)
+                            .help("Requests, estimated cost, and model come from local Codex logs.")
+                            .accessibilityLabel("Local requests, estimated cost, and model")
+                    }
                     Spacer()
                     Text("\(UsageFormatters.resetDay(date)), \(UsageFormatters.shortDate.string(from: date).lowercased())")
                         .font(.system(size: style.resetTiming))
                         .foregroundStyle(.secondary)
                 }
-                if let sourceText = sourceText(usesAccountTokens: usesAccountTokens, includesLocalDetails: includesLocalDetails) {
-                    Text(sourceText)
+                if let sourceNotice {
+                    Text(sourceNotice)
                         .font(.system(size: style.resetTiming))
                         .foregroundStyle(.secondary)
                 }

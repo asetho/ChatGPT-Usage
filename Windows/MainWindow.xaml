@@ -192,7 +192,13 @@
                         <StackPanel Margin="15,12">
                             <Grid Margin="0,0,0,5">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                <TextBlock Style="{StaticResource Heading}"><Run Text="[" Foreground="{StaticResource MutedText}" /><Run Text="{Binding ActivityHeading, Mode=OneWay}" /><Run Text="]" Foreground="{StaticResource MutedText}" /></TextBlock>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource Heading}"><Run Text="[" Foreground="{StaticResource MutedText}" /><Run Text="{Binding ActivityHeading, Mode=OneWay}" /><Run Text="]" Foreground="{StaticResource MutedText}" /></TextBlock>
+                                    <TextBlock Text=".local" Visibility="{Binding LocalActivityLabelVisibility}" Style="{StaticResource TimingText}"
+                                               Margin="6,0,0,0" VerticalAlignment="Center"
+                                               ToolTip="Requests, estimated cost, and model come from local Codex logs."
+                                               AutomationProperties.Name="Local requests, estimated cost, and model" />
+                                </StackPanel>
                                 <TextBlock Grid.Column="1" Text="{Binding TodayDate}" Style="{StaticResource TimingText}" TextAlignment="Right" />
                             </Grid>
                             <TextBlock Text="{Binding LocalHistorySource}" Visibility="{Binding LocalHistorySourceVisibility}"
